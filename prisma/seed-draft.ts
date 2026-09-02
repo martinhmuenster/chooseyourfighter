@@ -1,0 +1,20 @@
+// Curated fighter names for the v1 draft pool. A deliberate mix of animals,
+// objects, and concepts so the "jaguar vs donut" kind of mismatch is common.
+export const DRAFT_FIGHTER_NAMES: string[] = [
+  "jaguar",
+  "donut",
+  "grizzly bear",
+  "toaster oven",
+  "storm cloud",
+  "octopus",
+  "scarecrow",
+  "vending machine",
+  "phoenix",
+  "garden gnome",
+  "tidal wave",
+  "cactus",
+  "disco ball",
+  "chess grandmaster",
+  "black hole",
+  "rubber duck",
+];

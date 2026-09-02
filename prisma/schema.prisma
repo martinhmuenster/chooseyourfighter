@@ -1,0 +1,169 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Fighter {
+  id             Int      @id @default(autoincrement())
+  name           String
+  normalizedName String   @unique
+  hp             Int
+  speed          Int
+  emoji          String
+  createdAt      DateTime @default(now())
+
+  moves          FighterMove[]
+  poolEntry      DraftPoolEntry?
+  battleFighters BattleFighter[]
+}
+
+model DraftPoolEntry {
+  id           Int      @id @default(autoincrement())
+  fighterId    Int      @unique
+  fighter      Fighter  @relation(fields: [fighterId], references: [id])
+  displayOrder Int      @default(0)
+  createdAt    DateTime @default(now())
+}
+
+// Intrinsic properties of a move, independent of who is using it — the
+// Pokemon model, where Slash has a high critical ratio whoever swings it.
+// Keyed on the move text alone, so these are judged once globally rather than
+// once per (fighter, move) pair, and stay consistent across every fighter.
+model Move {
+  id              Int      @id @default(autoincrement())
+  text            String
+  normalizedText  String   @unique
+  // 0-100: how often this move lands an exceptional hit for anyone using it.
+  criticalHitRate Int      @default(10)
+  // 0-127: how absurd the move is. Only consulted when a battle is in goofy
+  // mode, where it becomes a damage multiplier (see battle-engine.ts).
+  goofiness       Int      @default(40)
+  reasoning       String?
+  createdAt       DateTime @default(now())
+
+  fighterMoves FighterMove[]
+}
+
+// Everything that depends on a specific fighter *and* a specific move — the
+// part that genuinely varies by who is using it, a jaguar's "bite" versus a
+// donut's. Named for the pairing rather than for capability, since capability
+// is unlikely to stay the only thing that lives here.
+model FighterMove {
+  id         Int      @id @default(autoincrement())
+  fighterId  Int
+  fighter    Fighter  @relation(fields: [fighterId], references: [id])
+  moveId     Int
+  move       Move     @relation(fields: [moveId], references: [id])
+  capability Int
+  reasoning  String?
+  lastUsedAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@unique([fighterId, moveId])
+}
+
+model Battle {
+  id          String   @id @default(cuid())
+  status      String   @default("in_progress")
+  activeSlotA Int      @default(0)
+  activeSlotB Int      @default(0)
+  turnNumber  Int      @default(0)
+  // Chosen at draft time and fixed for the battle: goofy moves hit harder.
+  goofyMode   Boolean  @default(false)
+  controllerA String   @default("human")
+  controllerB String   @default("ai")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  fighters BattleFighter[]
+  log      BattleLogEntry[]
+}
+
+model BattleFighter {
+  id        Int      @id @default(autoincrement())
+  battleId  String
+  battle    Battle   @relation(fields: [battleId], references: [id])
+  side      String
+  slot      Int
+  fighterId Int
+  fighter   Fighter  @relation(fields: [fighterId], references: [id])
+  currentHp Int
+  maxHp     Int
+  fainted   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  logAsActor  BattleLogEntry[]      @relation("ActorBattleFighter")
+  logAsTarget BattleLogEntry[]      @relation("TargetBattleFighter")
+  statuses    BattleFighterStatus[]
+
+  @@unique([battleId, side, slot])
+}
+
+// Intrinsic properties of a named condition, judged once globally. Keeping
+// clearChance here rather than on each application removes a real bug — a
+// reapplied status used to overwrite its own volatility — and stops the
+// per-turn call from having two overlapping ways to say "this is short".
+model Status {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  // 0-100 per-turn chance the condition ends early. ~30 for sleep-like
+  // conditions, 0 for ones that run a fixed course.
+  clearChance Int      @default(0)
+  // "boon" or "bane" — whether having this condition helps or hurts the
+  // fighter carrying it. Intrinsic to the condition: "asleep" is a bane
+  // whoever ends up with it. SQLite has no enums, hence a String.
+  valence     String   @default("bane")
+  reasoning   String?
+  createdAt   DateTime @default(now())
+
+  applications BattleFighterStatus[]
+}
+
+// One condition currently sitting on one fighter in one battle. The engine
+// never interprets the name — it only counts turns and rolls the Status row's
+// clearChance. What "asleep" means for effectiveness is re-judged by the LLM
+// every turn, which is what lets arbitrary conditions work with no registry.
+model BattleFighterStatus {
+  id              Int           @id @default(autoincrement())
+  battleFighterId Int
+  battleFighter   BattleFighter @relation(fields: [battleFighterId], references: [id])
+  statusId        Int
+  status          Status        @relation(fields: [statusId], references: [id])
+  turnsRemaining  Int
+  // Statuses take effect the turn AFTER they are applied, so this is the
+  // applying turn + 1. Ignored by the tick until turnNumber reaches it.
+  activeFromTurn  Int
+  createdAt       DateTime      @default(now())
+
+  @@unique([battleFighterId, statusId])
+}
+
+model BattleLogEntry {
+  id                    Int            @id @default(autoincrement())
+  battleId              String
+  battle                Battle         @relation(fields: [battleId], references: [id])
+  turnNumber            Int
+  actorBattleFighterId  Int
+  actorBattleFighter    BattleFighter  @relation("ActorBattleFighter", fields: [actorBattleFighterId], references: [id])
+  actionType            String
+  actionText            String
+  targetBattleFighterId Int?
+  targetBattleFighter   BattleFighter? @relation("TargetBattleFighter", fields: [targetBattleFighterId], references: [id])
+  // Damage actually applied to the opponent, after variance and crit.
+  damageDealt           Int?
+  // The LLM's reported damage percentage against the opponent, before the
+  // engine's basis math, variance, and crit. Internal diagnostic only, never
+  // surfaced to players. Null when the action never occurred.
+  effectiveness         Int?
+  // Engine-composed from the structured outcome — the LLM no longer writes
+  // prose. This is what BattleLog renders.
+  narrative             String
+  // JSON snapshot of the applied outcome (both payloads, crit flag, and the
+  // dev-only reasoning string) for debugging a turn after the fact, since a
+  // turn's exact state never recurs and cannot be re-run.
+  effectsJson           String?
+  createdAt             DateTime       @default(now())
+}

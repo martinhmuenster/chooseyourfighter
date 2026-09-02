@@ -1,0 +1,170 @@
+import { describe, expect, it } from "vitest";
+import {
+  ATTACK_DAMAGE_SCALE,
+  GOOFY_MAX_MULTIPLIER,
+  GOOFY_MIN_MULTIPLIER,
+  goofyMultiplier,
+  MAX_GOOFINESS,
+  resolveAttackDamage,
+  resolveMagnitude,
+} from "./battle-engine";
+import { MAX_CAPABILITY, scaleStatusDuration } from "./battle-status";
+import { parseOutcomeForTest } from "./llm/battle-agent";
+
+const ctx = { capability: 100, maxHp: 50, damageDealt: 40 };
+
+describe("resolveMagnitude", () => {
+  it("returns 0 for an absent magnitude", () => {
+    expect(resolveMagnitude(null, ctx)).toBe(0);
+  });
+
+  it("scales an ordinary attack off capability", () => {
+    expect(resolveMagnitude({ percent: 50, of: "capability" }, ctx)).toBe(50);
+  });
+
+  it("scales a self-inflicted cost off that fighter's own max HP", () => {
+    // self-destruct: 100% of own maxHp kills whatever the fighter's stats are.
+    expect(resolveMagnitude({ percent: 100, of: "maxHp" }, ctx)).toBe(50);
+  });
+
+  it("scales drain and recoil off the damage just dealt", () => {
+    expect(resolveMagnitude({ percent: 100, of: "damageDealt" }, ctx)).toBe(40);
+    expect(resolveMagnitude({ percent: 33, of: "damageDealt" }, ctx)).toBe(13);
+  });
+
+  it("never returns a negative amount", () => {
+    expect(resolveMagnitude({ percent: 0, of: "capability" }, ctx)).toBe(0);
+    expect(resolveMagnitude({ percent: 50, of: "damageDealt" }, { ...ctx, damageDealt: 0 })).toBe(0);
+  });
+});
+
+describe("resolveAttackDamage", () => {
+  it("scales a capability-based hit down for battle pacing", () => {
+    // 100% of capability 100 = 100 raw, scaled by ATTACK_DAMAGE_SCALE.
+    expect(resolveAttackDamage({ percent: 100, of: "capability" }, ctx)).toBe(
+      Math.round(100 * ATTACK_DAMAGE_SCALE)
+    );
+  });
+
+  it("leaves a maxHp-based hit alone — it is already relative to the target", () => {
+    // A self-destruct must still cost the caster its whole health bar.
+    expect(resolveAttackDamage({ percent: 100, of: "maxHp" }, ctx)).toBe(50);
+  });
+
+  it("leaves a damageDealt-based amount alone — it derives from a scaled number", () => {
+    expect(resolveAttackDamage({ percent: 100, of: "damageDealt" }, ctx)).toBe(40);
+  });
+});
+
+describe("scaleStatusDuration", () => {
+  // Capability gates what a move ACHIEVES and never what it COSTS. Whether a
+  // condition is an achievement or a cost depends on its valence *and* on who
+  // it lands on — valence alone gets the opponent case exactly backwards.
+
+  describe("inflicted on the opponent — always an achievement", () => {
+    it("lasts its full length when the move is performed superbly", () => {
+      expect(scaleStatusDuration(3, MAX_CAPABILITY, "bane", "opponent")).toBe(3);
+    });
+
+    it("is shortened by a middling fighter", () => {
+      expect(scaleStatusDuration(3, 92, "bane", "opponent")).toBe(2);
+    });
+
+    it("does not land at all from a fighter with no command of the move", () => {
+      // The regression this guards: a jaguar cannot make a soporific cloud, so
+      // its "sleep powder" must put nobody to sleep. Scaling banes inversely
+      // regardless of target gave it the LONGEST sleep of anyone.
+      expect(scaleStatusDuration(3, 8, "bane", "opponent")).toBe(0);
+      expect(scaleStatusDuration(3, 0, "bane", "opponent")).toBe(0);
+    });
+
+    it("never grows as capability falls", () => {
+      const durations = [0, 8, 40, 92, 127].map((cap) =>
+        scaleStatusDuration(3, cap, "bane", "opponent")
+      );
+      expect(durations).toEqual([...durations].sort((a, b) => a - b));
+    });
+  });
+
+  describe("granted to its own user — a boon is an achievement", () => {
+    it("lasts its full length when performed superbly", () => {
+      expect(scaleStatusDuration(3, MAX_CAPABILITY, "boon", "self")).toBe(3);
+    });
+
+    it("is dropped entirely for a fighter with no command of the move", () => {
+      expect(scaleStatusDuration(3, 8, "boon", "self")).toBe(0);
+    });
+  });
+
+  describe("brought down on its own user — a bane is a cost", () => {
+    it("is paid in full even when the move is performed perfectly", () => {
+      expect(scaleStatusDuration(2, MAX_CAPABILITY, "bane", "self")).toBe(2);
+    });
+
+    it("costs more when the fighter botches the move", () => {
+      // Fumbling your own "rest" leaves you asleep longer.
+      expect(scaleStatusDuration(2, 0, "bane", "self")).toBe(4);
+      expect(scaleStatusDuration(2, 64, "bane", "self")).toBe(3);
+    });
+
+    it("can never be scaled away entirely", () => {
+      expect(scaleStatusDuration(1, MAX_CAPABILITY, "bane", "self")).toBeGreaterThanOrEqual(1);
+    });
+  });
+});
+
+describe("goofyMultiplier", () => {
+  it("is inert in a normal battle, whatever the move", () => {
+    expect(goofyMultiplier(0, false)).toBe(1);
+    expect(goofyMultiplier(MAX_GOOFINESS, false)).toBe(1);
+  });
+
+  it("penalises a completely serious move in goofy mode", () => {
+    expect(goofyMultiplier(0, true)).toBeCloseTo(GOOFY_MIN_MULTIPLIER);
+  });
+
+  it("rewards absurdity up to the ceiling", () => {
+    expect(goofyMultiplier(MAX_GOOFINESS, true)).toBeCloseTo(GOOFY_MAX_MULTIPLIER);
+  });
+
+  it("is centred: a middling move is left roughly alone", () => {
+    expect(goofyMultiplier(MAX_GOOFINESS / 2, true)).toBeCloseTo(1);
+  });
+
+  it("clamps a goofiness outside the scale", () => {
+    expect(goofyMultiplier(-10, true)).toBeCloseTo(GOOFY_MIN_MULTIPLIER);
+    expect(goofyMultiplier(999, true)).toBeCloseTo(GOOFY_MAX_MULTIPLIER);
+  });
+});
+
+describe("a fighter never heals its opponent", () => {
+  it("redirects a heal aimed at the opponent onto the caster", () => {
+    // The field isn't offered on the opponent payload, but a move named as a
+    // gift ("Garden's Blessing") can still tempt the model into bestowing it
+    // on the only other fighter named. It belongs to the caster.
+    const parsed = parseOutcomeForTest({
+      opponent: { heal: { percent: 40, of: "maxHp" } },
+      self: {},
+    });
+    expect(parsed?.opponent.heal).toBeNull();
+    expect(parsed?.self.heal).toEqual({ percent: 40, of: "maxHp" });
+  });
+
+  it("keeps the caster's own heal when both are somehow present", () => {
+    const parsed = parseOutcomeForTest({
+      opponent: { heal: { percent: 40, of: "maxHp" } },
+      self: { heal: { percent: 25, of: "maxHp" } },
+    });
+    expect(parsed?.opponent.heal).toBeNull();
+    expect(parsed?.self.heal).toEqual({ percent: 25, of: "maxHp" });
+  });
+
+  it("leaves damage to the opponent untouched", () => {
+    const parsed = parseOutcomeForTest({
+      opponent: { damage: { percent: 60, of: "capability" } },
+      self: {},
+    });
+    expect(parsed?.opponent.damage).toEqual({ percent: 60, of: "capability" });
+    expect(parsed?.self.heal).toBeNull();
+  });
+});
