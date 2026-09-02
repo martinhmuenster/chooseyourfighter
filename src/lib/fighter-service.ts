@@ -24,49 +24,36 @@ export async function getOrCreateFighter(rawName: string): Promise<FighterLookup
 
   if (isDev) console.log(`[chooseyourfighter] fighter "${normalizedName}" — not found, calling LLM`);
 
-  const llm = getLLMProvider();
-  const result = await llm.generateFighterStats(rawName.trim());
+  // One call decides stats, emoji, and starter moves together.
+  const result = await getLLMProvider().generateFighterProfile(rawName.trim());
   if (!result.ok) {
     if (isDev) console.log(`[chooseyourfighter] fighter "${normalizedName}" — LLM rejected (${result.reason})`);
     return { found: false, reason: "llm_rejected" };
   }
 
-  const created = await prisma.fighter.create({
-    data: {
-      name: rawName.trim(),
-      normalizedName,
-      hp: result.data.hp,
-      speed: result.data.speed,
-      emoji: result.data.emoji,
-    },
-  });
+  const created = await prisma.fighter
+    .create({
+      data: {
+        name: rawName.trim(),
+        normalizedName,
+        hp: result.data.hp,
+        speed: result.data.speed,
+        emoji: result.data.emoji,
+      },
+    })
+    .catch(() => null);
+  if (!created) {
+    // Two players can name the same new fighter at once; the loser reads the
+    // row the winner wrote and skips seeding.
+    const existing = await prisma.fighter.findUnique({ where: { normalizedName } });
+    if (!existing) return { found: false, reason: "llm_rejected" };
+    return { found: true, fighter: existing, source: "cache" };
+  }
 
-  await seedStarterMoves(created);
+  // Each starter move needs its traits and this fighter's capability at it —
+  // independent judgments, so they run side by side. Soft-fails: a fighter is
+  // still usable with zero starter moves.
+  await Promise.all(result.data.starterMoves.map((move) => getOrCreateMoveCapability(created.id, move)));
 
   return { found: true, fighter: created, source: "llm" };
-}
-
-// Pre-populate a brand-new fighter's move-capability table with a few
-// LLM-suggested starting moves, so it has real moves to draw presets from
-// immediately rather than only the generic fallback. Soft-fails: a fighter
-// is still usable with zero starter moves if this call fails.
-async function seedStarterMoves(fighter: Fighter): Promise<void> {
-  const llm = getLLMProvider();
-  const suggestions = await llm.suggestStarterMoves({
-    name: fighter.name,
-    hp: fighter.hp,
-    speed: fighter.speed,
-  });
-  if (!suggestions.ok) {
-    if (isDev) {
-      console.log(
-        `[chooseyourfighter] fighter "${fighter.normalizedName}" — starter move suggestion failed (${suggestions.reason}), no starter moves seeded`
-      );
-    }
-    return;
-  }
-
-  for (const moveName of suggestions.data) {
-    await getOrCreateMoveCapability(fighter.id, moveName);
-  }
 }

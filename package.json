@@ -11,14 +11,19 @@
     "lint": "eslint",
     "test": "DATABASE_URL=file:./prisma/test.db LLM_PROVIDER=mock prisma db push --accept-data-loss && DATABASE_URL=file:./prisma/test.db LLM_PROVIDER=mock vitest run",
     "test:watch": "DATABASE_URL=file:./prisma/test.db LLM_PROVIDER=mock vitest",
-    "db:migrate": "prisma migrate dev",
+    "db:push": "prisma db push",
+    "db:sql": "DOTENV_CONFIG_QUIET=true prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script",
+    "db:push:turso": "npm run -s db:sql | turso db shell \"$TURSO_DB\"",
+    "db:diff:turso": "DOTENV_CONFIG_QUIET=true prisma migrate diff --from-url \"$DATABASE_URL\" --to-schema prisma/schema.prisma --script",
     "db:seed": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' prisma/seed.ts",
     "db:studio": "prisma studio",
-    "db:reset": "prisma migrate reset --force && npm run db:seed",
+    "db:reset": "prisma db push --force-reset && npm run db:seed",
+    "probe-referee": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/probe-referee.ts",
+    "count-tokens": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/count-prompt-tokens.ts",
     "db:setup:mock": "DATABASE_URL=file:./prisma/mock.db prisma db push && DATABASE_URL=file:./prisma/mock.db LLM_PROVIDER=mock npm run db:seed",
     "db:reset:mock": "DATABASE_URL=file:./prisma/mock.db prisma db push --force-reset && DATABASE_URL=file:./prisma/mock.db LLM_PROVIDER=mock npm run db:seed",
-    "db:clear-cache": "sqlite3 prisma/dev.db 'DELETE FROM FighterMove; DELETE FROM Move; DELETE FROM Status;'",
-    "db:clear-cache:mock": "sqlite3 prisma/mock.db 'DELETE FROM FighterMove; DELETE FROM Move; DELETE FROM Status;'"
+    "db:clear-cache": "sqlite3 prisma/dev.db 'DELETE FROM FighterMove; DELETE FROM Move; DELETE FROM StatusEffect; DELETE FROM Status;'",
+    "db:clear-cache:mock": "sqlite3 prisma/mock.db 'DELETE FROM FighterMove; DELETE FROM Move; DELETE FROM StatusEffect; DELETE FROM Status;'"
   },
   "prisma": {
     "seed": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' prisma/seed.ts"

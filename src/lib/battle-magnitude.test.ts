@@ -7,7 +7,7 @@ import {
   MAX_GOOFINESS,
   resolveAttackDamage,
   resolveMagnitude,
-} from "./battle-engine";
+} from "./battle-damage";
 import { MAX_CAPABILITY, scaleStatusDuration } from "./battle-status";
 import { parseOutcomeForTest } from "./llm/battle-agent";
 
@@ -146,7 +146,7 @@ describe("a fighter never heals its opponent", () => {
       opponent: { heal: { percent: 40, of: "maxHp" } },
       self: {},
     });
-    expect(parsed?.opponent.heal).toBeNull();
+    expect(parsed?.opponent).not.toHaveProperty("heal");
     expect(parsed?.self.heal).toEqual({ percent: 40, of: "maxHp" });
   });
 
@@ -155,7 +155,7 @@ describe("a fighter never heals its opponent", () => {
       opponent: { heal: { percent: 40, of: "maxHp" } },
       self: { heal: { percent: 25, of: "maxHp" } },
     });
-    expect(parsed?.opponent.heal).toBeNull();
+    expect(parsed?.opponent).not.toHaveProperty("heal");
     expect(parsed?.self.heal).toEqual({ percent: 25, of: "maxHp" });
   });
 

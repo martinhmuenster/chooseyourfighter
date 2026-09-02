@@ -8,7 +8,7 @@ export function getLLMProvider(): LLMProvider {
 
 export type {
   LLMProvider,
-  FighterStats,
+  FighterProfile,
   FighterIdentity,
   MoveCapabilityResult,
   MoveTraits,
@@ -17,9 +17,12 @@ export type {
   TurnResolutionContext,
   TurnResolutionResult,
   TurnActionOutcome,
-  SidePayload,
+  OpponentPayload,
+  SelfPayload,
   StatusEffect,
   ActiveStatus,
+  ActiveEnvironment,
+  EnvironmentChange,
   Magnitude,
   MagnitudeBasis,
   TurnResolutionSide,

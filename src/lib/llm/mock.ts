@@ -1,6 +1,6 @@
 import type {
   FighterIdentity,
-  FighterStats,
+  FighterProfile,
   LLMProvider,
   LlmResult,
   MoveCapabilityResult,
@@ -10,6 +10,7 @@ import type {
   TurnResolutionContext,
   TurnResolutionResult,
 } from "./types";
+import type { StatusEffectSpec } from "../status-effects";
 import { hashString } from "../utils";
 import { STARTER_MOVE_COUNT } from "../constants";
 
@@ -30,19 +31,52 @@ function pickStarterMoves(name: string, count: number): string[] {
   const moves: string[] = [];
   for (let i = 0; i < count; i++) {
     const word = MOVE_WORD_BANK[hashString(`${name}:starter:${i}`) % MOVE_WORD_BANK.length];
-    moves.push(`mock ${word}`);
+    const move = `mock ${word}`;
+    if (!moves.includes(move)) moves.push(move);
   }
   return moves;
 }
 
+// Mechanical effects are keyed off the condition's name so that a test (or a
+// dev battle) can provoke a specific effect just by naming it: anything
+// containing "burn" ticks damage, "asleep" stops the carrier acting, etc.
+function mockEffects(statusName: string): StatusEffectSpec[] {
+  const effects: StatusEffectSpec[] = [];
+  if (/burn|poison|seed|bleed/.test(statusName)) effects.push({ kind: "damage_over_time", magnitude: 10 });
+  if (/regen|bless|heal/.test(statusName)) effects.push({ kind: "heal_over_time", magnitude: 10 });
+  if (/asleep|frozen|stun/.test(statusName)) effects.push({ kind: "skip_turn", magnitude: 100 });
+  if (/paraly|dazed/.test(statusName)) effects.push({ kind: "skip_turn", magnitude: 25 });
+  if (/tired|fatigue|weak/.test(statusName)) effects.push({ kind: "attack_modifier", magnitude: -25 });
+  if (/sharpen|enraged|focused/.test(statusName)) effects.push({ kind: "attack_modifier", magnitude: 25 });
+  if (/shield|harden/.test(statusName)) effects.push({ kind: "defense_modifier", magnitude: 30 });
+  if (/exposed|soaked/.test(statusName)) effects.push({ kind: "defense_modifier", magnitude: -20 });
+  if (/slow/.test(statusName)) effects.push({ kind: "speed_modifier", magnitude: -40 });
+  if (/quick|energi/.test(statusName)) effects.push({ kind: "speed_modifier", magnitude: 30 });
+  return effects;
+}
+
+function mockValence(statusName: string, effects: StatusEffectSpec[]): "boon" | "bane" {
+  if (effects.length) {
+    const helpful = effects.every(
+      (e) =>
+        e.kind === "heal_over_time" ||
+        ((e.kind === "attack_modifier" || e.kind === "defense_modifier" || e.kind === "speed_modifier") &&
+          e.magnitude > 0)
+    );
+    return helpful ? "boon" : "bane";
+  }
+  return hashString(`${statusName}:valence`) % 2 === 0 ? "boon" : "bane";
+}
+
 export class MockLLM implements LLMProvider {
-  async generateFighterStats(name: string): Promise<LlmResult<FighterStats>> {
+  async generateFighterProfile(name: string): Promise<LlmResult<FighterProfile>> {
     return {
       ok: true,
       data: {
-        hp: hashString(`${name}:hp`) % 128,
+        hp: 20 + (hashString(`${name}:hp`) % 108),
         speed: hashString(`${name}:speed`) % 128,
         emoji: EMOJI_TABLE[hashString(name) % EMOJI_TABLE.length],
+        starterMoves: pickStarterMoves(name, STARTER_MOVE_COUNT),
       },
     };
   }
@@ -70,17 +104,15 @@ export class MockLLM implements LLMProvider {
   }
 
   async judgeStatusTraits(statusName: string): Promise<LlmResult<StatusTraits>> {
+    const effects = mockEffects(statusName);
     return {
       ok: true,
       data: {
         clearChance: hashString(`${statusName}:clear`) % 101,
-        valence: hashString(`${statusName}:valence`) % 2 === 0 ? "boon" : "bane",
+        valence: mockValence(statusName, effects),
+        effects,
       },
     };
-  }
-
-  async suggestStarterMoves(fighter: FighterIdentity): Promise<LlmResult<string[]>> {
-    return { ok: true, data: pickStarterMoves(fighter.name, STARTER_MOVE_COUNT) };
   }
 
   async resolveTurn(context: TurnResolutionContext): Promise<LlmResult<TurnResolutionResult>> {
@@ -94,11 +126,7 @@ export class MockLLM implements LLMProvider {
       return {
         opponent: {
           damage: { percent, of: "capability" },
-          heal: null,
-          statusAdded:
-            statusRoll >= 75
-              ? [{ name: "mock afflicted", duration: 2 }]
-              : [],
+          statusAdded: statusRoll >= 75 ? [{ name: "mock afflicted", duration: 2 }] : [],
           statusRemoved: [],
         },
         self: { damage: null, heal: null, statusAdded: [], statusRemoved: [] },

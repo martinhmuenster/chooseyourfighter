@@ -28,6 +28,8 @@ Score as an integer on a 0-127 scale, anchored to these reference points:
 100 = the fighter executes this exceptionally well, near the peak of what's plausible for them
 127 = this move is essentially the fighter's signature, devastating in their hands (a jaguar's "bite")
 
+**Use the whole integer range.** The anchors are reference points, not a menu: most moves fall between two of them, so most scores should be in-between numbers like 43, 67, or 88 rather than a multiple of 5 or 10. A fighter that is clearly good at a move but short of its signature is 83, not 70 or 100. Two different moves from the same fighter should almost never share a score.
+
 Judge on the fighter's inherent nature — physical capability, personality, thematic fit. A jaguar's "bite" scores very high; a donut's "bite" scores very low. Unconventional, creative, and purely psychological or conceptual moves are entirely valid — but they are valid because the fighter's nature gives them a thematic route, not because being imaginative excuses the gate. A donut's "entice" scores high because a donut genuinely is tempting, and its "inner void" scores high because a donut genuinely has a hole. A cactus's "prickle" or "drought endurance" scores high for the same reason. Neither donut nor cactus gets credit for a move that has nothing to do with what it is.
 
 A useful check: could you narrate this fighter performing this move without inventing an organ, a limb, or a capacity it plainly does not have? If not, you are below 5.

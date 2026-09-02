@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type {
   FighterIdentity,
-  FighterStats,
+  FighterProfile,
   LLMProvider,
   LlmResult,
   MoveCapabilityResult,
@@ -10,11 +10,10 @@ import type {
   TurnResolutionContext,
   TurnResolutionResult,
 } from "./types";
-import { generateFighterStats } from "./fighter-agent";
+import { generateFighterProfile } from "./fighter-agent";
 import { judgeMoveCapability } from "./move-agent";
 import { judgeMoveTraits } from "./move-traits-agent";
 import { judgeStatusTraits } from "./status-agent";
-import { suggestStarterMoves } from "./starter-moves-agent";
 import { resolveTurn } from "./battle-agent";
 
 export class ClaudeLLM implements LLMProvider {
@@ -24,30 +23,23 @@ export class ClaudeLLM implements LLMProvider {
     this.client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   }
 
-  async generateFighterStats(name: string): Promise<LlmResult<FighterStats>> {
-    return generateFighterStats(this.client, name);
+  generateFighterProfile(name: string): Promise<LlmResult<FighterProfile>> {
+    return generateFighterProfile(this.client, name);
   }
 
-  async judgeMoveCapability(
-    fighter: FighterIdentity,
-    moveText: string
-  ): Promise<LlmResult<MoveCapabilityResult>> {
+  judgeMoveCapability(fighter: FighterIdentity, moveText: string): Promise<LlmResult<MoveCapabilityResult>> {
     return judgeMoveCapability(this.client, fighter, moveText);
   }
 
-  async suggestStarterMoves(fighter: FighterIdentity): Promise<LlmResult<string[]>> {
-    return suggestStarterMoves(this.client, fighter);
-  }
-
-  async judgeMoveTraits(moveText: string): Promise<LlmResult<MoveTraits>> {
+  judgeMoveTraits(moveText: string): Promise<LlmResult<MoveTraits>> {
     return judgeMoveTraits(this.client, moveText);
   }
 
-  async judgeStatusTraits(statusName: string): Promise<LlmResult<StatusTraits>> {
+  judgeStatusTraits(statusName: string): Promise<LlmResult<StatusTraits>> {
     return judgeStatusTraits(this.client, statusName);
   }
 
-  async resolveTurn(context: TurnResolutionContext): Promise<LlmResult<TurnResolutionResult>> {
+  resolveTurn(context: TurnResolutionContext): Promise<LlmResult<TurnResolutionResult>> {
     return resolveTurn(this.client, context);
   }
 }

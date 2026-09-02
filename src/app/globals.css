@@ -1,28 +1,28 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --font-pixel: var(--font-pixel);
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: #09090b;
+  color: #f4f4f5;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+.font-pixel {
+  font-family: var(--font-pixel), monospace;
+}
+
+/* A chunky, stepped border in the spirit of a Game Boy text box. */
+.pixel-panel {
+  background: #18181b;
+  border: 3px solid #e4e4e7;
+  box-shadow:
+    0 0 0 3px #09090b,
+    0 0 0 5px #52525b;
+  border-radius: 2px;
 }
 
 /* Each battle-log beat fades in as it lands during turn playback. */
@@ -35,4 +35,218 @@ body {
     opacity: 1;
     transform: none;
   }
+}
+
+/* --- Sprite animations. All use step timing so movement reads as frames. --- */
+
+/* Struck: flash white, squash, and rattle. */
+@keyframes sprite-hit {
+  0% {
+    transform: translateX(0) scale(1, 1);
+    filter: none;
+  }
+  15% {
+    transform: translateX(-10px) scale(1.15, 0.85);
+    filter: brightness(3) saturate(0);
+  }
+  30% {
+    transform: translateX(8px) scale(0.95, 1.05);
+    filter: none;
+  }
+  45% {
+    transform: translateX(-6px) scale(1.05, 0.95);
+    filter: brightness(3) saturate(0);
+  }
+  60% {
+    transform: translateX(4px) scale(1, 1);
+    filter: none;
+  }
+  100% {
+    transform: translateX(0) scale(1, 1);
+    filter: none;
+  }
+}
+
+/* Attacking from the bottom-left: lunge up and to the right, then back. */
+@keyframes sprite-lunge-right {
+  0% {
+    transform: translate(0, 0);
+  }
+  35% {
+    transform: translate(34px, -22px) scale(1.08);
+  }
+  55% {
+    transform: translate(34px, -22px) scale(1.08);
+  }
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+/* Attacking from the top-right: lunge down and to the left. */
+@keyframes sprite-lunge-left {
+  0% {
+    transform: translate(0, 0);
+  }
+  35% {
+    transform: translate(-34px, 22px) scale(1.08);
+  }
+  55% {
+    transform: translate(-34px, 22px) scale(1.08);
+  }
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+/* Knocked out: drop off the platform and vanish. */
+@keyframes sprite-faint {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(70px);
+    opacity: 0;
+  }
+}
+
+/* Recovering HP: a green glow that pulses twice. */
+@keyframes sprite-heal {
+  0%,
+  100% {
+    filter: none;
+  }
+  25%,
+  75% {
+    filter: drop-shadow(0 0 10px #4ade80) brightness(1.3);
+  }
+}
+
+/* A condition landing: a wobble and a brief tint. */
+@keyframes sprite-status {
+  0%,
+  100% {
+    transform: rotate(0);
+    filter: none;
+  }
+  25% {
+    transform: rotate(-9deg);
+    filter: sepia(1) hue-rotate(230deg) saturate(3);
+  }
+  50% {
+    transform: rotate(9deg);
+  }
+  75% {
+    transform: rotate(-5deg);
+    filter: sepia(1) hue-rotate(230deg) saturate(3);
+  }
+}
+
+/* Sent out: pop onto the field. */
+@keyframes sprite-enter {
+  0% {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Idle: a slow breathing bob so the field never looks frozen. */
+@keyframes sprite-idle {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.sprite {
+  animation: sprite-idle 2.4s steps(4) infinite;
+  will-change: transform, filter;
+}
+.sprite-hit {
+  animation: sprite-hit 0.55s steps(6) both;
+}
+.sprite-lunge-right {
+  animation: sprite-lunge-right 0.6s steps(5) both;
+}
+.sprite-lunge-left {
+  animation: sprite-lunge-left 0.6s steps(5) both;
+}
+.sprite-faint {
+  animation: sprite-faint 0.7s steps(7) forwards;
+}
+.sprite-heal {
+  animation: sprite-heal 0.8s steps(4) both;
+}
+.sprite-status {
+  animation: sprite-status 0.6s steps(6) both;
+}
+.sprite-enter {
+  animation: sprite-enter 0.45s steps(5) both;
+}
+.sprite-fainted {
+  opacity: 0;
+}
+
+/* The HP bar drains rather than jumps. */
+.hp-fill {
+  transition: width 0.7s ease-out, background-color 0.3s;
+}
+
+/* Pixel-scaled emoji are crisp, not blurry. */
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* --- Field conditions. Chosen by keyword from the free-text name. --- */
+@keyframes env-fall {
+  from {
+    background-position: 0 0, 40px 60px;
+  }
+  to {
+    background-position: 0 600px, 40px 660px;
+  }
+}
+.env-rain {
+  background-image:
+    repeating-linear-gradient(105deg, transparent 0 22px, rgba(191, 219, 254, 0.35) 22px 24px, transparent 24px 40px),
+    repeating-linear-gradient(105deg, transparent 0 31px, rgba(191, 219, 254, 0.25) 31px 32px, transparent 32px 57px);
+  background-size: 100px 600px, 120px 600px;
+  animation: env-fall 0.9s linear infinite;
+  filter: brightness(0.9);
+}
+.env-snow {
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.9) 0 1.5px, transparent 2.5px),
+    radial-gradient(circle, rgba(255, 255, 255, 0.7) 0 1px, transparent 2px);
+  background-size: 48px 48px, 72px 72px;
+  animation: env-fall 6s linear infinite;
+}
+.env-dark {
+  background: radial-gradient(ellipse at 50% 60%, rgba(0, 0, 0, 0.25) 0, rgba(0, 0, 0, 0.75) 100%);
+}
+.env-sun {
+  background: radial-gradient(circle at 80% 10%, rgba(254, 240, 138, 0.55) 0, rgba(254, 240, 138, 0.15) 30%, transparent 55%);
+}
+.env-fog {
+  background: linear-gradient(180deg, rgba(226, 232, 240, 0.35) 0, rgba(226, 232, 240, 0.55) 60%, rgba(226, 232, 240, 0.35) 100%);
+}
+.env-flood {
+  background: linear-gradient(180deg, transparent 0 55%, rgba(14, 165, 233, 0.45) 55% 100%);
+}
+.env-sand {
+  background-image: repeating-linear-gradient(80deg, transparent 0 14px, rgba(253, 224, 71, 0.18) 14px 16px, transparent 16px 30px);
+  background-size: 90px 400px;
+  animation: env-fall 1.4s linear infinite;
 }

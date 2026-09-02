@@ -1,9 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { LlmResult, StatusTraits } from "./types";
 import { STATUS_TRAITS_MODEL, STATUS_TRAITS_SYSTEM_PROMPT } from "./status-config";
+import { callTool, clampInt, optionalString } from "./tool-call";
+import { STATUS_EFFECT_KINDS, sanitizeStatusEffects } from "../status-effects";
 import { isDev } from "../utils";
 
-const MAX_TOKENS = 128;
+const MAX_TOKENS = 256;
 
 const BASE_PROPERTIES = {
   clearChance: {
@@ -17,55 +19,56 @@ const BASE_PROPERTIES = {
     enum: ["boon", "bane"],
     description: "Whether carrying this condition helps ('boon') or hurts ('bane') the fighter that has it",
   },
-};
-
-const TOOLS: Anthropic.Tool[] = [
-  {
-    name: "set_status_traits",
-    description: "Set the intrinsic volatility and valence of this condition, independent of who has it",
-    input_schema: {
-      type: "object",
-      properties: isDev
-        ? { ...BASE_PROPERTIES, reasoning: { type: "string", description: "One-sentence rationale" } }
-        : BASE_PROPERTIES,
-      required: ["clearChance", "valence"],
+  effects: {
+    type: "array" as const,
+    description: "What the engine applies automatically each turn. Empty if the condition is purely situational.",
+    items: {
+      type: "object" as const,
+      properties: {
+        kind: { type: "string" as const, enum: [...STATUS_EFFECT_KINDS] },
+        magnitude: { type: "integer" as const, description: "Meaning depends on kind; see the instructions" },
+      },
+      required: ["kind", "magnitude"],
     },
   },
-];
+};
+
+// `reasoning` is only ever read by a human poking at the status cache, so it
+// is asked for in dev and skipped in production, where it would just be
+// output tokens nobody reads.
+const TOOL: Anthropic.Tool = {
+  name: "set_status_traits",
+  description: "Set the intrinsic volatility, valence, and mechanical effects of this condition, independent of who has it",
+  input_schema: {
+    type: "object",
+    properties: isDev
+      ? { ...BASE_PROPERTIES, reasoning: { type: "string", description: "One-sentence rationale" } }
+      : BASE_PROPERTIES,
+    required: ["clearChance", "valence", "effects"],
+  },
+};
 
 export async function judgeStatusTraits(
   client: Anthropic,
   statusName: string
 ): Promise<LlmResult<StatusTraits>> {
-  const response = await client.messages.create({
+  const result = await callTool(client, {
     model: STATUS_TRAITS_MODEL,
-    max_tokens: MAX_TOKENS,
-    system: [
-      {
-        type: "text",
-        // No cache_control: judged once per condition and stored in the Status
-        // table, so repeats never reach the API.
-        text: STATUS_TRAITS_SYSTEM_PROMPT,
-      },
-    ],
-    tools: TOOLS,
-    tool_choice: { type: "any" },
-    messages: [{ role: "user", content: `Condition: "${statusName}"` }],
+    maxTokens: MAX_TOKENS,
+    system: STATUS_TRAITS_SYSTEM_PROMPT,
+    tool: TOOL,
+    user: `Condition: "${statusName}"`,
   });
+  if (!result.ok) return result;
 
-  const toolUse = response.content.find(
-    (b): b is Anthropic.ToolUseBlock => b.type === "tool_use"
-  );
-  if (!toolUse) return { ok: false, reason: "no_tool_call" };
-
-  const input = toolUse.input as Record<string, unknown>;
-  const raw = typeof input.clearChance === "number" ? input.clearChance : Number(input.clearChance);
+  const input = result.data;
   return {
     ok: true,
     data: {
-      clearChance: Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : 0,
+      clearChance: clampInt(input.clearChance, 0, 100, 0),
       valence: input.valence === "boon" ? "boon" : "bane",
-      reasoning: typeof input.reasoning === "string" ? input.reasoning : undefined,
+      effects: sanitizeStatusEffects(input.effects),
+      reasoning: optionalString(input.reasoning),
     },
   };
 }

@@ -2,11 +2,26 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { FighterCard } from "./FighterCard";
-import { TEAM_SIZE } from "@/lib/constants";
+import { DRAFT_GRID_SIZE, TEAM_SIZE } from "@/lib/constants";
+import { api } from "@/lib/client/api";
 
-type PoolFighter = { id: number; name: string; emoji: string; hp: number; speed: number };
+import type { PoolFighter } from "./FighterCard";
 
-export function DraftGrid({ onConfirm }: { onConfirm: (fighterIds: number[]) => void }) {
+const button =
+  "font-pixel text-[10px] border-2 px-4 py-2.5 transition disabled:cursor-not-allowed disabled:opacity-30 active:translate-y-px";
+
+// The team picker used by both the creator and the joiner: the curated pool
+// plus any fighter the player invents on the spot. Reports the picked ids up;
+// the parent decides what to do with them.
+export function DraftGrid({
+  confirmLabel,
+  busy,
+  onConfirm,
+}: {
+  confirmLabel: string;
+  busy?: boolean;
+  onConfirm: (fighterIds: number[]) => void;
+}) {
   const [pool, setPool] = useState<PoolFighter[] | null>(null);
   const [customFighters, setCustomFighters] = useState<PoolFighter[]>([]);
   const [selected, setSelected] = useState<number[]>([]);
@@ -16,12 +31,29 @@ export function DraftGrid({ onConfirm }: { onConfirm: (fighterIds: number[]) => 
   const [addingCustom, setAddingCustom] = useState(false);
   const [customError, setCustomError] = useState<string | null>(null);
 
+  const [shuffling, setShuffling] = useState(false);
+
   useEffect(() => {
-    fetch("/api/fighters/pool")
-      .then((res) => res.json())
-      .then((body) => setPool(body.fighters))
-      .catch(() => setError("Network error"));
+    api<{ fighters: PoolFighter[] }>("/api/fighters/pool").then((res) => {
+      if (res.ok) setPool(res.body.fighters);
+      else setError(res.error);
+    });
   }, []);
+
+  // Swap the grid for a random draw from every fighter in the database.
+  // Fighters already picked stay where they are so a shuffle never loses a
+  // choice; only the unpicked tiles change.
+  async function shuffle() {
+    if (!pool || shuffling) return;
+    setShuffling(true);
+    const pinned = pool.filter((f) => selected.includes(f.id));
+    const res = await api<{ fighters: PoolFighter[] }>(
+      `/api/fighters/random?count=${DRAFT_GRID_SIZE - pinned.length}&exclude=${selected.join(",")}`
+    );
+    if (res.ok) setPool([...pinned, ...res.body.fighters]);
+    else setError(res.error);
+    setShuffling(false);
+  }
 
   function toggle(id: number) {
     setSelected((current) => {
@@ -38,85 +70,90 @@ export function DraftGrid({ onConfirm }: { onConfirm: (fighterIds: number[]) => 
 
     setAddingCustom(true);
     setCustomError(null);
-    try {
-      const res = await fetch("/api/fighters", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        setCustomError(body.error ?? `Request failed (${res.status})`);
-        return;
-      }
-
-      const fighter: PoolFighter = body.fighter;
+    const res = await api<{ fighter: PoolFighter }>("/api/fighters", { body: { name } });
+    if (!res.ok) {
+      setCustomError(res.error);
+    } else {
+      const fighter = res.body.fighter;
       setCustomFighters((prev) => (prev.some((f) => f.id === fighter.id) ? prev : [...prev, fighter]));
       setSelected((current) => {
         if (current.includes(fighter.id) || current.length >= TEAM_SIZE) return current;
         return [...current, fighter.id];
       });
       setCustomName("");
-    } catch {
-      setCustomError("Network error");
-    } finally {
-      setAddingCustom(false);
     }
+    setAddingCustom(false);
   }
 
   if (error) return <p className="text-red-400">{error}</p>;
-  if (!pool) return <p className="text-zinc-500">Loading fighters...</p>;
+  if (!pool) return <p className="font-pixel text-[10px] text-zinc-500">Loading fighters...</p>;
+
+  const pick = (id: number) => {
+    const i = selected.indexOf(id);
+    return i === -1 ? undefined : i + 1;
+  };
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <p className="text-zinc-400 text-sm">
-        Pick {TEAM_SIZE} fighters ({selected.length}/{TEAM_SIZE})
-      </p>
-      <div className="grid grid-cols-4 gap-3 max-w-2xl">
+      <div className="flex items-center gap-4">
+        <p className="font-pixel text-[10px] text-zinc-400">
+          Pick {TEAM_SIZE} fighters ({selected.length}/{TEAM_SIZE})
+        </p>
+        <button
+          type="button"
+          onClick={shuffle}
+          disabled={shuffling}
+          className={`${button} border-zinc-500 bg-zinc-900 px-3 py-1.5 text-zinc-300 hover:border-zinc-200 hover:text-white`}
+        >
+          {shuffling ? "..." : "Shuffle"}
+        </button>
+      </div>
+      <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
         {pool.map((fighter) => (
           <FighterCard
             key={fighter.id}
-            name={fighter.name}
-            emoji={fighter.emoji}
+            fighter={fighter}
             selected={selected.includes(fighter.id)}
+            pickNumber={pick(fighter.id)}
             onClick={() => toggle(fighter.id)}
           />
         ))}
       </div>
 
-      <form onSubmit={addCustomFighter} className="flex flex-col items-center gap-1 w-full max-w-sm">
-        <div className="flex gap-2 w-full">
+      <form onSubmit={addCustomFighter} className="flex w-full max-w-md flex-col items-center gap-1">
+        <div className="flex w-full gap-2">
           <input
             value={customName}
             onChange={(e) => setCustomName(e.target.value)}
             disabled={addingCustom}
-            placeholder="Add your own fighter..."
-            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white disabled:opacity-50"
+            maxLength={40}
+            placeholder="Invent a fighter... (anything at all)"
+            className="flex-1 border-2 border-zinc-600 bg-zinc-900 px-3 py-2 text-sm text-white placeholder:text-zinc-600 focus:border-zinc-200 focus:outline-none disabled:opacity-50"
           />
           <button
             type="submit"
             disabled={addingCustom || !customName.trim()}
-            className="rounded-lg bg-zinc-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-30 hover:bg-zinc-600"
+            className={`${button} border-zinc-400 bg-zinc-800 text-zinc-100 hover:bg-zinc-700`}
           >
-            {addingCustom ? "Creating..." : "Add"}
+            {addingCustom ? "..." : "Add"}
           </button>
         </div>
         {addingCustom && (
-          <p className="text-zinc-600 text-xs">Asking the AI to judge this fighter — may take a few seconds...</p>
+          <p className="text-xs text-zinc-500">Asking the AI to judge this fighter — a few seconds...</p>
         )}
-        {customError && <p className="text-red-400 text-xs">{customError}</p>}
+        {customError && <p className="text-xs text-red-400">{customError}</p>}
       </form>
 
       {customFighters.length > 0 && (
         <div className="flex flex-col items-center gap-2">
-          <p className="text-zinc-500 text-xs">Your fighters</p>
+          <p className="font-pixel text-[9px] text-zinc-500">Your fighters</p>
           <div className="flex flex-wrap justify-center gap-3">
             {customFighters.map((fighter) => (
               <FighterCard
                 key={fighter.id}
-                name={fighter.name}
-                emoji={fighter.emoji}
+                fighter={fighter}
                 selected={selected.includes(fighter.id)}
+                pickNumber={pick(fighter.id)}
                 onClick={() => toggle(fighter.id)}
               />
             ))}
@@ -126,11 +163,11 @@ export function DraftGrid({ onConfirm }: { onConfirm: (fighterIds: number[]) => 
 
       <button
         type="button"
-        disabled={selected.length !== TEAM_SIZE}
+        disabled={selected.length !== TEAM_SIZE || busy}
         onClick={() => onConfirm(selected)}
-        className="rounded-lg bg-emerald-600 px-6 py-2 font-semibold text-white disabled:opacity-30 disabled:cursor-not-allowed hover:bg-emerald-500 transition"
+        className={`${button} border-emerald-300 bg-emerald-700 text-white hover:bg-emerald-600`}
       >
-        Start Battle
+        {busy ? "Starting..." : confirmLabel}
       </button>
     </div>
   );

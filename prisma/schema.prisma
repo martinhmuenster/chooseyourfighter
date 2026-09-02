@@ -39,7 +39,7 @@ model Move {
   // 0-100: how often this move lands an exceptional hit for anyone using it.
   criticalHitRate Int      @default(10)
   // 0-127: how absurd the move is. Only consulted when a battle is in goofy
-  // mode, where it becomes a damage multiplier (see battle-engine.ts).
+  // mode, where it becomes a damage multiplier (see battle-damage.ts).
   goofiness       Int      @default(40)
   reasoning       String?
   createdAt       DateTime @default(now())
@@ -65,6 +65,13 @@ model FighterMove {
   @@unique([fighterId, moveId])
 }
 
+// A battle is either against the built-in AI (controllerB = "ai", side B's
+// team drafted at creation) or between two people on their own devices
+// (controllerB = "human", side B's team arrives when the second player joins
+// through the share link). Each human side holds a secret token; presenting
+// it is what proves which side a request is acting for.
+//
+// status: "waiting_for_opponent" | "in_progress" | "team_a_won" | "team_b_won"
 model Battle {
   id          String   @id @default(cuid())
   status      String   @default("in_progress")
@@ -75,11 +82,36 @@ model Battle {
   goofyMode   Boolean  @default(false)
   controllerA String   @default("human")
   controllerB String   @default("ai")
+  // Display names shown in the log ("Martin sent out Jaguar!").
+  nameA       String   @default("Player 1")
+  nameB       String   @default("AI")
+  // Secret per-side credentials. Null for an AI-controlled side and for a
+  // human side that has not joined yet.
+  tokenA      String?  @unique
+  tokenB      String?  @unique
+  // A side's chosen action for the coming turn, as JSON, held until the other
+  // side has chosen too. Cleared once the turn resolves.
+  pendingActionA String?
+  pendingActionB String?
+  // Set while a request is resolving the turn so a second request that sees
+  // both actions present does not resolve it again. Stale after 60s.
+  resolvingSince DateTime?
+  // The backdrop, picked at random when the battle is created. One of the
+  // ARENAS in src/lib/arenas.ts.
+  arena       String   @default("grassland")
+  // A field-wide condition ("raining", "dark", "flooded") set by a move and
+  // shared by both sides. Free text like a status: the engine only counts it
+  // down, the referee judges what it means for each move. Null when clear.
+  environment            String?
+  environmentTurnsRemaining Int   @default(0)
+  // Like a status, it takes effect the turn after it is set.
+  environmentActiveFromTurn Int   @default(0)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   fighters BattleFighter[]
   log      BattleLogEntry[]
+  batches  BattleEventBatch[]
 }
 
 model BattleFighter {
@@ -119,13 +151,33 @@ model Status {
   reasoning   String?
   createdAt   DateTime @default(now())
 
+  effects      StatusEffect[]
   applications BattleFighterStatus[]
 }
 
+// The mechanical side of a condition: what the engine does about it every
+// turn, without consulting the referee. `kind` is one of the StatusEffectKind
+// values in src/lib/status-effects.ts (the enum lives in code so it is typed
+// and documented in one place; SQLite has no enum type). A condition may carry
+// several — "burning" both hurts each turn and weakens the carrier's attacks —
+// or none at all, for a condition whose whole meaning is situational and left
+// to the referee ("hopelessly in love").
+model StatusEffect {
+  id        Int    @id @default(autoincrement())
+  statusId  Int
+  status    Status @relation(fields: [statusId], references: [id], onDelete: Cascade)
+  kind      String
+  // Meaning depends on kind: a percent of max HP per turn for the over-time
+  // kinds, a percent chance for skip_turn, a signed percent for modifiers.
+  magnitude Int
+
+  @@unique([statusId, kind])
+}
+
 // One condition currently sitting on one fighter in one battle. The engine
-// never interprets the name — it only counts turns and rolls the Status row's
-// clearChance. What "asleep" means for effectiveness is re-judged by the LLM
-// every turn, which is what lets arbitrary conditions work with no registry.
+// applies the Status row's mechanical effects and counts turns; what the
+// condition means for a specific move's effectiveness is still judged by the
+// LLM every turn, which is what lets arbitrary conditions work with no registry.
 model BattleFighterStatus {
   id              Int           @id @default(autoincrement())
   battleFighterId Int
@@ -158,12 +210,27 @@ model BattleLogEntry {
   // engine's basis math, variance, and crit. Internal diagnostic only, never
   // surfaced to players. Null when the action never occurred.
   effectiveness         Int?
-  // Engine-composed from the structured outcome — the LLM no longer writes
-  // prose. This is what BattleLog renders.
+  // Engine-composed from the structured outcome — the LLM never writes prose.
   narrative             String
   // JSON snapshot of the applied outcome (both payloads, crit flag, and the
   // dev-only reasoning string) for debugging a turn after the fact, since a
   // turn's exact state never recurs and cannot be re-run.
   effectsJson           String?
   createdAt             DateTime       @default(now())
+}
+
+// The ordered beats of one resolution — a full turn, or a free replacement
+// after a faint — as JSON (TurnEvent[]). Persisted so that both players'
+// browsers, and a spectator arriving late, can play a turn back beat by beat
+// rather than only the side that submitted the last action. Clients keep a
+// cursor (the last batch id they have shown) and ask for anything newer.
+model BattleEventBatch {
+  id         Int      @id @default(autoincrement())
+  battleId   String
+  battle     Battle   @relation(fields: [battleId], references: [id])
+  turnNumber Int
+  eventsJson String
+  createdAt  DateTime @default(now())
+
+  @@index([battleId, id])
 }

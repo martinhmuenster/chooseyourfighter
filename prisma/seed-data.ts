@@ -6,6 +6,8 @@
 // so the real model fills the cache, then re-export from the dev DB rather
 // than hand-writing numbers.
 
+import type { StatusEffectSpec } from "../src/lib/status-effects";
+
 export type SeedMove = {
   text: string;
   // Per (fighter, move): how well this fighter performs it.
@@ -37,7 +39,7 @@ export const SEED_FIGHTERS: SeedFighter[] = [
   },
   {
     name: "donut",
-    hp: 10,
+    hp: 20,
     speed: 0,
     emoji: "🍩",
     moves: [
@@ -191,7 +193,7 @@ export const SEED_FIGHTERS: SeedFighter[] = [
   },
   {
     name: "rubber duck",
-    hp: 15,
+    hp: 21,
     speed: 5,
     emoji: "🦆",
     moves: [
@@ -200,27 +202,114 @@ export const SEED_FIGHTERS: SeedFighter[] = [
       { text: "Slick Evasion", capability: 68, criticalHitRate: 5, goofiness: 25 },
     ],
   },
+  {
+    name: "whale",
+    hp: 105,
+    speed: 35,
+    emoji: "🐋",
+    moves: [
+      { text: "breach", capability: 116, criticalHitRate: 28, goofiness: 3 },
+      { text: "sonar pulse", capability: 98, criticalHitRate: 12, goofiness: 8 },
+      { text: "flukes", capability: 96, criticalHitRate: 48, goofiness: 65 },
+    ],
+  },
+  {
+    name: "cockroach",
+    hp: 38,
+    speed: 58,
+    emoji: "🪳",
+    moves: [
+      { text: "scurry", capability: 89, criticalHitRate: 8, goofiness: 35 },
+      // Move traits are global, so "bite" keeps the jaguar's captured values.
+      { text: "bite", capability: 32, criticalHitRate: 18, goofiness: 5 },
+      { text: "survive", capability: 116, criticalHitRate: 3, goofiness: 0 },
+    ],
+  },
 ];
 
 // Common conditions, pre-judged so ordinary play never pays to discover them.
 // Anything not listed is judged live on first sight and cached from then on.
-export type SeedStatus = { name: string; clearChance: number; valence: "boon" | "bane" };
+// The `effects` are the engine-applied half of each condition (see
+// src/lib/status-effects.ts); clearChance and valence were captured from the
+// model, the effects were set by hand when the effect system landed and
+// follow the magnitudes the status prompt teaches.
+export type SeedStatus = {
+  name: string;
+  clearChance: number;
+  valence: "boon" | "bane";
+  effects: StatusEffectSpec[];
+};
 
 export const SEED_STATUSES: SeedStatus[] = [
-  { name: "asleep", clearChance: 30, valence: "bane" },
-  { name: "burning", clearChance: 10, valence: "bane" },
-  { name: "poisoned", clearChance: 10, valence: "bane" },
-  { name: "frozen", clearChance: 30, valence: "bane" },
-  { name: "confused", clearChance: 30, valence: "bane" },
-  { name: "blinded", clearChance: 40, valence: "bane" },
-  { name: "stunned", clearChance: 45, valence: "bane" },
-  { name: "startled", clearChance: 80, valence: "bane" },
-  { name: "soaked", clearChance: 20, valence: "bane" },
-  { name: "seeded", clearChance: 0, valence: "bane" },
-  { name: "fatigued", clearChance: 15, valence: "bane" },
-  { name: "muscles tired", clearChance: 15, valence: "bane" },
-  { name: "claws sharpened", clearChance: 0, valence: "boon" },
-  { name: "focused", clearChance: 15, valence: "boon" },
-  { name: "enraged", clearChance: 15, valence: "boon" },
-  { name: "shielded", clearChance: 10, valence: "boon" },
+  { name: "asleep", clearChance: 30, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 100 }] },
+  {
+    name: "burning",
+    clearChance: 10,
+    valence: "bane",
+    effects: [
+      { kind: "damage_over_time", magnitude: 8 },
+      { kind: "attack_modifier", magnitude: -10 },
+    ],
+  },
+  { name: "poisoned", clearChance: 10, valence: "bane", effects: [{ kind: "damage_over_time", magnitude: 10 }] },
+  {
+    name: "frozen",
+    clearChance: 30,
+    valence: "bane",
+    effects: [
+      { kind: "skip_turn", magnitude: 100 },
+      { kind: "defense_modifier", magnitude: -20 },
+    ],
+  },
+  { name: "confused", clearChance: 30, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 33 }] },
+  { name: "blinded", clearChance: 40, valence: "bane", effects: [{ kind: "attack_modifier", magnitude: -30 }] },
+  { name: "stunned", clearChance: 45, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 100 }] },
+  { name: "startled", clearChance: 80, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 40 }] },
+  {
+    name: "soaked",
+    clearChance: 20,
+    valence: "bane",
+    effects: [
+      { kind: "defense_modifier", magnitude: -15 },
+      { kind: "speed_modifier", magnitude: -10 },
+    ],
+  },
+  { name: "seeded", clearChance: 0, valence: "bane", effects: [{ kind: "damage_over_time", magnitude: 8 }] },
+  { name: "fatigued", clearChance: 15, valence: "bane", effects: [{ kind: "attack_modifier", magnitude: -25 }] },
+  { name: "muscles tired", clearChance: 15, valence: "bane", effects: [{ kind: "attack_modifier", magnitude: -30 }] },
+  { name: "paralysed", clearChance: 10, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 25 }, { kind: "speed_modifier", magnitude: -50 }] },
+  { name: "slowed", clearChance: 15, valence: "bane", effects: [{ kind: "speed_modifier", magnitude: -40 }] },
+  { name: "exposed", clearChance: 20, valence: "bane", effects: [{ kind: "defense_modifier", magnitude: -25 }] },
+  { name: "claws sharpened", clearChance: 0, valence: "boon", effects: [{ kind: "attack_modifier", magnitude: 25 }] },
+  { name: "focused", clearChance: 15, valence: "boon", effects: [{ kind: "attack_modifier", magnitude: 15 }] },
+  { name: "enraged", clearChance: 15, valence: "boon", effects: [{ kind: "attack_modifier", magnitude: 30 }] },
+  { name: "shielded", clearChance: 10, valence: "boon", effects: [{ kind: "defense_modifier", magnitude: 40 }] },
+  { name: "camouflaged", clearChance: 15, valence: "boon", effects: [{ kind: "defense_modifier", magnitude: 20 }] },
+  { name: "regenerating", clearChance: 5, valence: "boon", effects: [{ kind: "heal_over_time", magnitude: 10 }] },
+  { name: "blessed", clearChance: 5, valence: "boon", effects: [{ kind: "heal_over_time", magnitude: 6 }] },
+  { name: "energised", clearChance: 15, valence: "boon", effects: [{ kind: "speed_modifier", magnitude: 30 }] },
+  // The everyday after-effects the referee prompt suggests, so ordinary play
+  // never pays to discover them.
+  { name: "bleeding", clearChance: 10, valence: "bane", effects: [{ kind: "damage_over_time", magnitude: 6 }] },
+  { name: "bruised", clearChance: 15, valence: "bane", effects: [{ kind: "defense_modifier", magnitude: -10 }] },
+  { name: "dazed", clearChance: 50, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 20 }] },
+  { name: "winded", clearChance: 30, valence: "bane", effects: [{ kind: "attack_modifier", magnitude: -15 }] },
+  { name: "off balance", clearChance: 50, valence: "bane", effects: [{ kind: "defense_modifier", magnitude: -15 }] },
+  { name: "rattled", clearChance: 40, valence: "bane", effects: [{ kind: "attack_modifier", magnitude: -10 }] },
+  { name: "unnerved", clearChance: 35, valence: "bane", effects: [{ kind: "attack_modifier", magnitude: -12 }] },
+  { name: "terrified", clearChance: 25, valence: "bane", effects: [{ kind: "attack_modifier", magnitude: -20 }, { kind: "skip_turn", magnitude: 15 }] },
+  { name: "distracted", clearChance: 50, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 15 }] },
+  { name: "singed", clearChance: 20, valence: "bane", effects: [{ kind: "damage_over_time", magnitude: 4 }] },
+  { name: "chilled", clearChance: 20, valence: "bane", effects: [{ kind: "speed_modifier", magnitude: -25 }] },
+  { name: "sticky", clearChance: 25, valence: "bane", effects: [{ kind: "speed_modifier", magnitude: -30 }] },
+  { name: "deafened", clearChance: 30, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 10 }] },
+  { name: "cracked", clearChance: 0, valence: "bane", effects: [{ kind: "defense_modifier", magnitude: -25 }] },
+  { name: "dented", clearChance: 0, valence: "bane", effects: [{ kind: "defense_modifier", magnitude: -15 }] },
+  { name: "dizzy", clearChance: 40, valence: "bane", effects: [{ kind: "skip_turn", magnitude: 25 }] },
+  { name: "overheated", clearChance: 20, valence: "bane", effects: [{ kind: "damage_over_time", magnitude: 5 }, { kind: "attack_modifier", magnitude: -10 }] },
+  { name: "sharpened", clearChance: 0, valence: "boon", effects: [{ kind: "attack_modifier", magnitude: 20 }] },
+  { name: "hardened", clearChance: 0, valence: "boon", effects: [{ kind: "defense_modifier", magnitude: 30 }] },
+  { name: "charged up", clearChance: 5, valence: "boon", effects: [{ kind: "attack_modifier", magnitude: 25 }] },
+  { name: "warmed up", clearChance: 10, valence: "boon", effects: [{ kind: "speed_modifier", magnitude: 15 }, { kind: "attack_modifier", magnitude: 10 }] },
+  { name: "inspired", clearChance: 15, valence: "boon", effects: [{ kind: "attack_modifier", magnitude: 15 }] },
 ];

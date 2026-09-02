@@ -1,7 +1,7 @@
 import type { FighterMove, Move } from "@prisma/client";
 import { prisma } from "./db";
 import { getLLMProvider } from "./llm";
-import { isDev } from "./utils";
+import { isDev, sampleDistinct } from "./utils";
 import { PRESET_MOVE_COUNT } from "./constants";
 
 // Fallback only — every fighter created since the starter-moveset feature
@@ -96,15 +96,6 @@ export async function getOrCreateMoveCapability(
     include: { move: true },
   });
   return { found: true, capability: created, source: "llm" };
-}
-
-function sampleDistinct<T>(items: T[], count: number, rng: () => number): T[] {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy.slice(0, count);
 }
 
 // PRESET_MOVE_COUNT random moves from this fighter's own discovered

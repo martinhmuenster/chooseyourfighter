@@ -17,4 +17,6 @@ export const DRAFT_FIGHTER_NAMES: string[] = [
   "chess grandmaster",
   "black hole",
   "rubber duck",
+  "whale",
+  "cockroach",
 ];

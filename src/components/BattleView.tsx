@@ -1,109 +1,98 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
 import { useBattle } from "@/hooks/use-battle";
-import type { BattleStateView } from "@/lib/battle-engine";
-import { FighterCard } from "./FighterCard";
+import { ActionPanel } from "./ActionPanel";
+import { BattleField } from "./BattleField";
 import { BattleLog } from "./BattleLog";
-import { MoveInput } from "./MoveInput";
-import { SwitchPanel } from "./SwitchPanel";
 import { DevPanel } from "./DevPanel";
-
-function SideSummary({ label, side }: { label: string; side: BattleStateView["sideA"] }) {
-  return (
-    <div className="flex flex-col items-center gap-2">
-      <p className="text-sm text-zinc-400">{label}</p>
-      <div className="flex gap-2">
-        {side.fighters.map((f) => (
-          <FighterCard
-            key={f.slot}
-            name={f.name}
-            emoji={f.emoji}
-            hpPercent={f.hpPercent}
-            currentHp={f.currentHp}
-            maxHp={f.maxHp}
-            fainted={f.fainted}
-            active={f.slot === side.activeSlot}
-            statuses={f.statuses}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
+import { Lobby } from "./Lobby";
 
 export function BattleView({ battleId }: { battleId: string }) {
-  const {
-    state,
-    isLoading,
-    isSubmitting,
-    playback,
-    error,
-    submitMove,
-    submitSwitch,
-    isBattleOver,
-    needsSwitch,
-    refresh,
-  } = useBattle(battleId);
-  const [voluntarySwitch, setVoluntarySwitch] = useState(false);
+  const battle = useBattle(battleId);
+  const { state, settledState, isLoading, error } = battle;
 
   if (isLoading && !state) {
     return (
-      <main className="flex-1 flex items-center justify-center bg-zinc-950 text-white">
+      <main className="flex-1 flex items-center justify-center font-pixel text-[11px] text-zinc-400">
         Loading battle...
       </main>
     );
   }
   if (!state) {
     return (
-      <main className="flex-1 flex items-center justify-center bg-zinc-950 text-red-400">
-        {error ?? "Battle not found"}
+      <main className="flex-1 flex flex-col items-center justify-center gap-4 text-red-400">
+        <p>{error ?? "Battle not found"}</p>
+        <Link href="/" className="font-pixel text-[10px] text-zinc-300 underline">
+          Back to the draft
+        </Link>
       </main>
     );
   }
 
-  const activeA = state.sideA.fighters[state.sideA.activeSlot];
-  const showSwitchPanel = needsSwitch || voluntarySwitch;
+  const isPlayer = !battle.isSpectator;
 
   return (
-    <main className="flex-1 flex flex-col items-center gap-6 bg-zinc-950 text-white p-6">
-      <div className="flex w-full max-w-3xl justify-around gap-8">
-        <SideSummary label="You" side={state.sideA} />
-        <SideSummary label="Opponent" side={state.sideB} />
-      </div>
+    <main className="flex-1 flex flex-col items-center gap-4 p-3 sm:p-6">
+      <header className="flex w-full max-w-6xl items-center justify-between">
+        <Link href="/" className="font-pixel text-[11px] text-zinc-300 hover:text-white">
+          Choose Your Fighter
+        </Link>
+        <div className="flex items-center gap-3 font-pixel text-[9px] text-zinc-500">
+          {state.goofyMode && <span className="text-amber-300">goofy mode</span>}
+          {state.mode === "pvp" && <span>{isPlayer ? "vs a friend" : "spectating"}</span>}
+          <span>{state.arena}</span>
+          {state.status === "in_progress" && <span>turn {state.turnNumber + 1}</span>}
+        </div>
+      </header>
 
-      <BattleLog entries={state.log} playback={playback} />
-
-      {isBattleOver ? (
-        <p className="text-xl font-bold">{state.winner === "A" ? "You win!" : "You lose."}</p>
-      ) : showSwitchPanel ? (
-        <SwitchPanel
-          fighters={state.sideA.fighters}
-          activeSlot={state.sideA.activeSlot}
-          forced={needsSwitch}
-          disabled={isSubmitting}
-          onSwitch={(slot) => {
-            submitSwitch(slot);
-            setVoluntarySwitch(false);
-          }}
-          onCancel={needsSwitch ? undefined : () => setVoluntarySwitch(false)}
-        />
+      {state.status === "waiting_for_opponent" ? (
+        <div className="w-full max-w-2xl">
+          {isPlayer ? (
+            <Lobby state={state} />
+          ) : (
+            <div className="pixel-panel p-6">
+              <p className="font-pixel text-[11px] leading-relaxed">This battle hasn&apos;t started yet.</p>
+              <Link href={`/battle/${state.id}/join`} className="mt-4 inline-block font-pixel text-[10px] text-emerald-300 underline">
+                Join as the challenger
+              </Link>
+            </div>
+          )}
+        </div>
       ) : (
-        <div className="flex flex-col gap-2 w-full max-w-md">
-          <MoveInput fighterId={activeA.fighterId} disabled={isSubmitting} onSubmit={submitMove} />
-          <button
-            type="button"
-            onClick={() => setVoluntarySwitch(true)}
-            className="self-start text-xs text-zinc-500 hover:text-zinc-300"
-          >
-            Switch fighter instead
-          </button>
+        <div className="grid w-full max-w-6xl gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(260px,1.2fr)]">
+          <div className="flex flex-col gap-4">
+            <BattleField
+              state={state}
+              mySide={battle.mySide}
+              theirSide={battle.theirSide}
+              latestBeat={battle.latestBeat}
+              beatSerial={battle.beatSerial}
+            />
+            <ActionPanel
+              state={settledState ?? state}
+              mySide={battle.mySide}
+              theirSide={battle.theirSide}
+              isBusy={battle.isBusy}
+              isSpectator={battle.isSpectator}
+              isBattleOver={battle.isBattleOver}
+              needsSwitch={battle.needsSwitch}
+              opponentNeedsSwitch={battle.opponentNeedsSwitch}
+              hasChosen={battle.hasChosen}
+              onMove={battle.submitMove}
+              onSwitch={battle.submitSwitch}
+            />
+            {error && <p className="text-sm text-red-400">{error}</p>}
+          </div>
+          {/* On wide screens the log takes the height of the field column and
+              scrolls inside it rather than stretching the page. */}
+          <div className="relative h-64 lg:h-auto lg:min-h-[420px]">
+            <BattleLog history={battle.history} playback={battle.playback} className="h-full lg:absolute lg:inset-0" />
+          </div>
         </div>
       )}
 
-      {error && <p className="text-red-400 text-sm">{error}</p>}
-
-      {process.env.NODE_ENV === "development" && <DevPanel battleId={battleId} onReset={refresh} />}
+      {process.env.NODE_ENV === "development" && <DevPanel battleId={battleId} onReset={battle.refresh} />}
     </main>
   );
 }

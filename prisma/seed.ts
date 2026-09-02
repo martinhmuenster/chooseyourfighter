@@ -15,6 +15,7 @@ import { resolveDbConfig } from "../src/lib/db-config";
 import { normalizeFighterName } from "../src/lib/fighter-service";
 import { normalizeMoveText } from "../src/lib/move-service";
 import { normalizeStatusName } from "../src/lib/battle-status";
+import { sanitizeStatusEffects } from "../src/lib/status-effects";
 
 const adapter = new PrismaLibSql(resolveDbConfig());
 const prisma = new PrismaClient({ adapter });
@@ -28,6 +29,7 @@ async function main() {
   // Battles reference BattleFighter, which references both Fighter and the
   // statuses hanging off it, so unwind in dependency order.
   await prisma.battleLogEntry.deleteMany();
+  await prisma.battleEventBatch.deleteMany();
   await prisma.battleFighterStatus.deleteMany();
   await prisma.battleFighter.deleteMany();
   await prisma.battle.deleteMany();
@@ -39,10 +41,17 @@ async function main() {
   // wipe: anything discovered during play that isn't in the seed set survives.
   for (const status of SEED_STATUSES) {
     const name = normalizeStatusName(status.name);
-    await prisma.status.upsert({
+    const effects = sanitizeStatusEffects(status.effects);
+    const row = await prisma.status.upsert({
       where: { name },
       create: { name, clearChance: status.clearChance, valence: status.valence },
       update: { clearChance: status.clearChance, valence: status.valence },
+    });
+    // Effects are replaced wholesale so a seed edit always wins over whatever
+    // an earlier run (or the model) left behind.
+    await prisma.statusEffect.deleteMany({ where: { statusId: row.id } });
+    await prisma.statusEffect.createMany({
+      data: effects.map((e) => ({ statusId: row.id, kind: e.kind, magnitude: e.magnitude })),
     });
   }
 

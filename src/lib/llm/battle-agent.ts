@@ -1,9 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type {
+  EnvironmentChange,
   LlmResult,
   Magnitude,
   MagnitudeBasis,
-  SidePayload,
+  OpponentPayload,
+  SelfPayload,
   StatusEffect,
   TurnActionOutcome,
   TurnResolutionContext,
@@ -11,6 +13,8 @@ import type {
   TurnResolutionSide,
 } from "./types";
 import { BATTLE_RESOLUTION_MODEL, BATTLE_RESOLUTION_SYSTEM_PROMPT } from "./battle-config";
+import { callTool, clampInt, optionalString } from "./tool-call";
+import { describeEffects } from "../status-effects";
 import { isDev } from "../utils";
 
 const MAX_TOKENS = 700;
@@ -18,7 +22,7 @@ const MAX_TOKENS = 700;
 const MAGNITUDE_SCHEMA = {
   type: "object" as const,
   properties: {
-    percent: { type: "integer" as const, minimum: 0, maximum: 200 },
+    percent: { type: "integer" as const, minimum: 0, maximum: 200, description: "Any integer; not rounded to 5s" },
     of: {
       type: "string" as const,
       enum: ["capability", "maxHp", "damageDealt"],
@@ -27,6 +31,7 @@ const MAGNITUDE_SCHEMA = {
     },
   },
   required: ["percent", "of"],
+  additionalProperties: false,
 };
 
 const STATUS_SCHEMA = {
@@ -46,6 +51,7 @@ const STATUS_SCHEMA = {
     },
   },
   required: ["name", "duration"],
+  additionalProperties: false,
 };
 
 // `allowHeal` is false for the opponent payload: a fighter never restores its
@@ -54,7 +60,10 @@ const STATUS_SCHEMA = {
 // is the only target named. Removing it makes the mistake unrepresentable.
 function sidePayloadSchema(who: string, allowHeal: boolean) {
   const properties: Record<string, unknown> = {
-    damage: { ...MAGNITUDE_SCHEMA, description: `Damage dealt to ${who}` },
+    damage: {
+      ...MAGNITUDE_SCHEMA,
+      description: `Damage dealt to ${who}. On the capability basis this is the TARGET's vulnerability to this kind of attack assuming it is performed superbly — never lowered because the attacker seems unable to perform the move (the engine already scales for that), never raised because the attacker is impressive.`,
+    },
   };
   if (allowHeal) {
     properties.heal = { ...MAGNITUDE_SCHEMA, description: `HP restored to ${who}` };
@@ -76,6 +85,7 @@ function sidePayloadSchema(who: string, allowHeal: boolean) {
       },
     },
     required: [],
+    additionalProperties: false,
   };
 }
 
@@ -84,10 +94,32 @@ function sidePayloadSchema(who: string, allowHeal: boolean) {
 // steer them. That keeps dev and production judgment identical while still
 // leaving a diagnostic trail — a turn's exact state never recurs, so a bad
 // call cannot be reproduced after the fact without one.
+const ENVIRONMENT_SCHEMA = {
+  type: "object" as const,
+  description:
+    "Only for a move that changes the whole field — weather, light, terrain. Omit for any move that does not.",
+  properties: {
+    name: {
+      type: "string" as const,
+      description:
+        "Short lowercase condition completing 'It is now …': 'raining', 'dark', 'flooded', 'scorching'. Reuse the current name exactly to extend it.",
+    },
+    duration: {
+      type: "integer" as const,
+      minimum: 0,
+      maximum: 10,
+      description: "Turns it lasts from next turn, assuming the move is performed superbly. 0 clears the field.",
+    },
+  },
+  required: ["name", "duration"],
+  additionalProperties: false,
+};
+
 function outcomeSchema(label: string) {
   const properties: Record<string, unknown> = {
     opponent: sidePayloadSchema(`side ${label}'s opponent`, false),
     self: sidePayloadSchema(`side ${label}'s own fighter`, true),
+    environment: ENVIRONMENT_SCHEMA,
   };
   if (isDev) {
     properties.reasoning = {
@@ -95,62 +127,60 @@ function outcomeSchema(label: string) {
       description: "One short sentence on why these numbers, written after them",
     };
   }
-  return { type: "object" as const, properties, required: ["opponent", "self"] };
+  return { type: "object" as const, properties, required: ["opponent", "self"], additionalProperties: false };
 }
 
-const TOOLS: Anthropic.Tool[] = [
-  {
-    name: "resolve_turn",
-    description: "Report the effects of this battle turn for each side that had an action",
-    input_schema: {
-      type: "object",
-      properties: {
-        sideA: {
-          ...outcomeSchema("A"),
-          description: "Outcome of side A's move. Omit entirely if side A had no action.",
-        },
-        sideB: {
-          ...outcomeSchema("B"),
-          description: "Outcome of side B's move. Omit entirely if side B had no action.",
-        },
+export const RESOLVE_TURN_TOOL: Anthropic.Tool = {
+  name: "resolve_turn",
+  description: "Report the effects of this battle turn for each side that had an action",
+  input_schema: {
+    type: "object",
+    properties: {
+      sideA: {
+        ...outcomeSchema("A"),
+        description: "Outcome of side A's move. Omit entirely if side A had no action.",
       },
-      required: [],
+      sideB: {
+        ...outcomeSchema("B"),
+        description: "Outcome of side B's move. Omit entirely if side B had no action.",
+      },
     },
+    required: [],
+    additionalProperties: false,
   },
-];
+};
 
+// The referee sees a fighter's name, its conditions (with the numbers the
+// engine already applies for them, so they are not priced in twice), and its
+// move. Speed, HP, and the capability score are all deliberately withheld:
+// speed only matters for order, which is stated; HP invites scaling a hit to
+// remaining health; capability invites reading a skilled attacker as a
+// vulnerable target.
 function describeSide(label: "A" | "B", side: TurnResolutionSide): string {
   const f = side.fighter;
-  const statuses = f.statuses.length
-    ? f.statuses.map((s) => `${s.name} (${s.turnsRemaining})`).join(", ")
+  const conditions = f.statuses.length
+    ? f.statuses
+        .map((s) => {
+          const left = `${s.turnsRemaining} left`;
+          const fx = describeEffects(s.effects);
+          return `${s.name} (${fx ? `${left}; ${fx}` : left})`;
+        })
+        .join(", ")
     : "none";
-  const lines = [
-    `Side ${label}: "${f.name}" — Speed ${f.speed}, HP ${f.currentHp}/${f.maxHp}`,
-    `  Status: ${statuses}`,
-  ];
-  if (!side.action) {
-    lines.push("  No action this turn (switched fighters).");
-  } else {
-    // The capability score is deliberately withheld. The engine multiplies it
-    // in afterwards, and showing it here invites the referee to read a skilled
-    // attacker as a vulnerable target — the two are independent.
-    lines.push(`  Uses "${side.action.moveText}"`);
-  }
+  const lines = [`Side ${label}: "${f.name}"`, `  Conditions: ${conditions}`];
+  lines.push(side.action ? `  Uses "${side.action.moveText}"` : "  No action this turn.");
   return lines.join("\n");
 }
 
 function buildUserMessage(context: TurnResolutionContext): string {
+  const env = context.environment
+    ? `Field: ${context.environment.name} (${context.environment.turnsRemaining} left).`
+    : "Field: clear.";
   return [
-    `Turn ${context.turnNumber}. First mover this turn: Side ${context.firstMover}.`,
+    `Turn ${context.turnNumber}. Side ${context.firstMover} acts first. ${env}`,
     describeSide("A", context.sideA),
     describeSide("B", context.sideB),
   ].join("\n\n");
-}
-
-function clampInt(value: unknown, min: number, max: number, fallback: number): number {
-  const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(n)));
 }
 
 function parseMagnitude(raw: unknown, allowDamageDealt: boolean): Magnitude | null {
@@ -197,79 +227,78 @@ function parseStatusRemovals(raw: unknown): string[] {
   return out.slice(0, 4);
 }
 
-function parseSidePayload(raw: unknown, allowDamageDealt: boolean): SidePayload {
-  const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+function asRecord(raw: unknown): Record<string, unknown> {
+  return (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+}
+
+function parseOpponentPayload(raw: unknown): OpponentPayload {
+  const input = asRecord(raw);
   return {
-    damage: parseMagnitude(input.damage, allowDamageDealt),
-    heal: parseMagnitude(input.heal, allowDamageDealt),
+    damage: parseMagnitude(input.damage, false),
     statusAdded: parseStatuses(input.statusAdded),
     statusRemoved: parseStatusRemovals(input.statusRemoved),
   };
 }
 
+function parseSelfPayload(raw: unknown): SelfPayload {
+  const input = asRecord(raw);
+  return {
+    ...parseOpponentPayload(raw),
+    damage: parseMagnitude(input.damage, true),
+    heal: parseMagnitude(input.heal, true),
+  };
+}
+
+function parseEnvironment(raw: unknown): EnvironmentChange | null {
+  if (!raw || typeof raw !== "object") return null;
+  const input = raw as Record<string, unknown>;
+  const name = normalizeStatusName(input.name);
+  if (!name) return null;
+  return { name, duration: clampInt(input.duration, 0, 10, 3) };
+}
+
 function parseOutcome(raw: unknown): TurnActionOutcome | null {
   if (!raw || typeof raw !== "object") return null;
   const input = raw as Record<string, unknown>;
-  const opponent = parseSidePayload(input.opponent, false);
-  const self = parseSidePayload(input.self, true);
+  const opponent = parseOpponentPayload(input.opponent);
+  const self = parseSelfPayload(input.self);
+  const environment = parseEnvironment(input.environment);
 
   // A fighter never heals its opponent. The field isn't offered, but a model
   // determined to bestow a blessing can still put one there — send it where it
   // was always meant to go rather than letting the caster help its enemy.
-  if (opponent.heal) {
-    self.heal = self.heal ?? opponent.heal;
-    opponent.heal = null;
-  }
+  const strayHeal = parseMagnitude(asRecord(input.opponent).heal, false);
+  if (strayHeal && !self.heal) self.heal = strayHeal;
 
-  return {
-    opponent,
-    self,
-    reasoning: typeof input.reasoning === "string" ? input.reasoning : undefined,
-  };
+  return { opponent, self, environment, reasoning: optionalString(input.reasoning) };
 }
 
 // Exposed for tests: the sanitising layer between the model's raw tool input
 // and the engine is where game invariants are enforced, so it needs covering.
 export const parseOutcomeForTest = parseOutcome;
+export const buildUserMessageForTest = buildUserMessage;
 
 export async function resolveTurn(
   client: Anthropic,
   context: TurnResolutionContext
 ): Promise<LlmResult<TurnResolutionResult>> {
-  const response = await client.messages.create({
+  const result = await callTool(client, {
     model: BATTLE_RESOLUTION_MODEL,
-    max_tokens: MAX_TOKENS,
-    system: [
-      {
-        type: "text",
-        text: BATTLE_RESOLUTION_SYSTEM_PROMPT,
-        // 1h TTL rather than the 5-minute default: turns are paced by a human
-        // deciding a move, so a 5-minute window expires mid-battle and re-pays
-        // the write. A 1h write costs 2x (vs 1.25x) and needs ~3 reads to break
-        // even, which a battle clears easily.
-        //
-        // This is the only agent with a prompt cache: it is the only one called
-        // fresh every turn. The others are cached permanently in the DB, so
-        // their repeats never reach the API at all.
-        cache_control: { type: "ephemeral", ttl: "1h" },
-      },
-    ],
-    tools: TOOLS,
-    tool_choice: { type: "any" },
-    messages: [{ role: "user", content: buildUserMessage(context) }],
+    maxTokens: MAX_TOKENS,
+    system: BATTLE_RESOLUTION_SYSTEM_PROMPT,
+    // The only agent with a prompt cache: it is the only one called fresh
+    // every turn. See tool-call.ts for the TTL reasoning.
+    cacheSystemPrompt: true,
+    tool: RESOLVE_TURN_TOOL,
+    user: buildUserMessage(context),
   });
+  if (!result.ok) return result;
 
-  const toolUse = response.content.find(
-    (b): b is Anthropic.ToolUseBlock => b.type === "tool_use"
-  );
-  if (!toolUse) return { ok: false, reason: "no_tool_call" };
-
-  const input = toolUse.input as Record<string, unknown>;
   return {
     ok: true,
     data: {
-      sideA: context.sideA.action ? parseOutcome(input.sideA) : null,
-      sideB: context.sideB.action ? parseOutcome(input.sideB) : null,
+      sideA: context.sideA.action ? parseOutcome(result.data.sideA) : null,
+      sideB: context.sideB.action ? parseOutcome(result.data.sideB) : null,
     },
   };
 }

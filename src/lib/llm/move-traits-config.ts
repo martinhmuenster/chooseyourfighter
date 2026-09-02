@@ -28,4 +28,6 @@ How absurd, undignified, or comedic the move is. Judge the concept, not how effe
 
 Bodily-function humour, slapstick, wordplay, bathos, and anticlimax all score high. Grandeur and menace score low: a move can be strange or unconventional without being funny — "inner void" is odd but sombre and scores low, while "nuclear diarrhea" is pure farce and scores very high. Judge comedy, not novelty.
 
+Use precise integers for both — 7, 23, 64 — rather than defaulting to the anchor values or to multiples of 5.
+
 Call set_move_traits with both numbers.`;

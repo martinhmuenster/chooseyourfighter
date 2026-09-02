@@ -3,14 +3,16 @@ import type { Fighter } from "@prisma/client";
 import { prisma } from "./db";
 import {
   BattleEngineError,
-  applyDamageVariance,
-  computeTurnOrder,
-  resolveAttackDamage,
   createBattle,
   getBattleState,
+  joinBattle,
+  submitAction,
   submitTurnAction,
+  type BattleStateView,
 } from "./battle-engine";
+import { applyDamageVariance, computeTurnOrder, resolveAttackDamage } from "./battle-damage";
 import { MAX_CAPABILITY } from "./battle-status";
+import type { StatusEffectSpec } from "./status-effects";
 import { TEAM_SIZE } from "./constants";
 import { MockLLM } from "./llm/mock";
 import type { LlmResult, TurnActionOutcome, TurnResolutionResult } from "./llm/types";
@@ -27,16 +29,16 @@ function cyclingRng(values: number[]): () => number {
   return () => values[i++ % values.length];
 }
 
-// Builds a resolve_turn outcome in the structured shape the referee now
-// returns. `of: "maxHp"` keeps a test's damage independent of whatever
-// capability the mock happens to hash out for the move.
+// Builds a resolve_turn outcome in the structured shape the referee returns.
+// `of: "maxHp"` keeps a test's damage independent of whatever capability the
+// mock happens to hash out for the move.
 function attack(
   percent: number,
   of: "capability" | "maxHp" = "capability",
   extra: Partial<TurnActionOutcome> = {}
 ): TurnActionOutcome {
   return {
-    opponent: { damage: { percent, of }, heal: null, statusAdded: [], statusRemoved: [] },
+    opponent: { damage: { percent, of }, statusAdded: [], statusRemoved: [] },
     self: { damage: null, heal: null, statusAdded: [], statusRemoved: [] },
     ...extra,
   };
@@ -46,7 +48,18 @@ function attack(
 // still lethal, whatever the fighter's stats are.
 const LETHAL = () => attack(200, "maxHp");
 
-// Crit rate and goofiness are properties of the move now, so pinning a test's
+function statusMove(name: string, duration: number): TurnActionOutcome {
+  return {
+    opponent: { damage: null, statusAdded: [{ name, duration }], statusRemoved: [] },
+    self: { damage: null, heal: null, statusAdded: [], statusRemoved: [] },
+  };
+}
+
+function mockReferee(data: TurnResolutionResult) {
+  return vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({ ok: true, data } satisfies LlmResult<TurnResolutionResult>);
+}
+
+// Crit rate and goofiness are properties of the move, so pinning a test's
 // damage means pinning both calls: capability per (fighter, move) and traits
 // per move.
 function mockMoveStats(capability: number, criticalHitRate = 0, goofiness = 0) {
@@ -68,12 +81,12 @@ function mockMoveStats(capability: number, criticalHitRate = 0, goofiness = 0) {
 // run or a previous run's cached row makes the traits mock a no-op.
 const S = (name: string) => `${name}-${RUN_ID}`;
 
-// A condition's volatility and valence live on the shared Status row, so a
-// test that asserts durations has to pin those too.
-function mockStatusTraits(clearChance = 0, valence: "boon" | "bane" = "bane") {
+// A condition's volatility, valence, and effects live on the shared Status
+// row, so a test that asserts durations or ticks has to pin them.
+function mockStatusTraits(clearChance = 0, valence: "boon" | "bane" = "bane", effects: StatusEffectSpec[] = []) {
   return vi
     .spyOn(MockLLM.prototype, "judgeStatusTraits")
-    .mockResolvedValue({ ok: true, data: { clearChance, valence } });
+    .mockResolvedValue({ ok: true, data: { clearChance, valence, effects } });
 }
 
 async function makeFighter(label: string, hp: number, speed: number): Promise<Fighter> {
@@ -91,8 +104,18 @@ async function makeTeam(prefix: string, hp = 50, speed = 50) {
   );
 }
 
+const ids = (team: Fighter[]) => team.map((f) => f.id);
+
+async function aiBattle(teamA: Fighter[], teamB: Fighter[], goofyMode = false) {
+  const { battle } = await createBattle({ teamA: ids(teamA), teamB: ids(teamB), mode: "ai", goofyMode });
+  return battle;
+}
+
+const allEvents = (state: BattleStateView) => state.batches.flatMap((b) => b.events);
+
 afterAll(async () => {
   await prisma.battleLogEntry.deleteMany({ where: { actorBattleFighter: { fighter: { id: { in: createdFighterIds } } } } });
+  await prisma.battleEventBatch.deleteMany({ where: { battle: { fighters: { some: { fighterId: { in: createdFighterIds } } } } } });
   await prisma.battleFighterStatus.deleteMany({ where: { battleFighter: { fighterId: { in: createdFighterIds } } } });
   await prisma.battleFighter.deleteMany({ where: { fighterId: { in: createdFighterIds } } });
   await prisma.fighterMove.deleteMany({ where: { fighterId: { in: createdFighterIds } } });
@@ -144,37 +167,33 @@ describe("battle-engine", () => {
   it("createBattle snapshots maxHp/currentHp and starts both sides at slot 0", async () => {
     const teamA = await makeTeam("create-a");
     const teamB = await makeTeam("create-b");
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const state = await getBattleState(battle.id);
     expect(state.status).toBe("in_progress");
+    expect(state.mode).toBe("ai");
     expect(state.sideA.activeSlot).toBe(0);
     expect(state.sideB.activeSlot).toBe(0);
     expect(state.sideA.fighters).toHaveLength(TEAM_SIZE);
     expect(state.sideA.fighters[0].currentHp).toBe(state.sideA.fighters[0].maxHp);
+    expect(state.names).toEqual({ A: "Player 1", B: "AI" });
   });
 
   it("rejects a team that isn't exactly TEAM_SIZE distinct fighters", async () => {
     const teamA = await makeTeam("wrong-size-a");
     const teamB = await makeTeam("wrong-size-b");
     await expect(
-      createBattle(teamA.map((f) => f.id).slice(0, TEAM_SIZE - 1), teamB.map((f) => f.id))
-    ).rejects.toThrow();
+      createBattle({ teamA: ids(teamA).slice(0, TEAM_SIZE - 1), teamB: ids(teamB), mode: "ai" })
+    ).rejects.toMatchObject({ code: "invalid_team" } satisfies Partial<BattleEngineError>);
   });
 
   it("applies HP loss from a resolved turn to both sides", async () => {
     const teamA = await makeTeam("hp-a", 100, 50);
     const teamB = await makeTeam("hp-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const capSpy = mockMoveStats(50);
-    const turnSpy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: attack(20),
-        sideB: attack(50),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const turnSpy = mockReferee({ sideA: attack(20), sideB: attack(50) });
 
     const state = await submitTurnAction(
       battle.id,
@@ -197,15 +216,9 @@ describe("battle-engine", () => {
   it("faints the active fighter, exposes needsSwitch, and rejects a move while a switch is required", async () => {
     const teamA = await makeTeam("faint-a", 20, 50);
     const teamB = await makeTeam("faint-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: attack(5, "maxHp"),
-        sideB: LETHAL(),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: attack(5, "maxHp"), sideB: LETHAL() });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "attack" });
     expect(state.sideA.needsSwitch).toBe(true);
@@ -221,15 +234,9 @@ describe("battle-engine", () => {
   it("a forced replacement after a faint is free — no opponent action, no new turn", async () => {
     const teamA = await makeTeam("forced-switch-a", 20, 50);
     const teamB = await makeTeam("forced-switch-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: attack(1, "maxHp"),
-        sideB: LETHAL(),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: attack(1, "maxHp"), sideB: LETHAL() });
 
     const afterFaint = await submitTurnAction(battle.id, { type: "move", text: "attack" });
     expect(afterFaint.sideA.needsSwitch).toBe(true);
@@ -244,6 +251,9 @@ describe("battle-engine", () => {
     expect(afterReplace.sideA.fighters[1].currentHp).toBe(afterReplace.sideA.fighters[1].maxHp);
     // Only the switch itself was logged, nothing from a second turn.
     expect(afterReplace.log.filter((e) => e.turnNumber === 2)).toHaveLength(0);
+    // The free switch is still delivered as a batch, so the other player sees it.
+    const last = afterReplace.batches[afterReplace.batches.length - 1];
+    expect(last.events.map((e) => e.kind)).toEqual(["switch"]);
 
     spy.mockRestore();
   });
@@ -251,20 +261,17 @@ describe("battle-engine", () => {
   it("auto-switches the AI's fainted fighter server-side, with a log entry", async () => {
     const teamA = await makeTeam("ai-switch-a", 100, 50);
     const teamB = await makeTeam("ai-switch-b", 10, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: LETHAL(),
-        sideB: attack(5, "maxHp"),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: LETHAL(), sideB: attack(5, "maxHp") });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "attack" });
     expect(state.sideB.activeSlot).toBe(1);
     expect(state.sideB.needsSwitch).toBe(false);
-    expect(state.log.some((e) => e.actionType === "switch" && e.narrative.includes("opponent sends out"))).toBe(true);
+    expect(state.log.some((e) => e.actionType === "switch" && e.narrative.startsWith("AI sent out"))).toBe(true);
+    // ...and the switch beat rides in the same batch as the turn that caused it.
+    const kinds = allEvents(state).map((e) => e.kind);
+    expect(kinds[kinds.length - 1]).toBe("switch");
 
     spy.mockRestore();
   });
@@ -272,7 +279,7 @@ describe("battle-engine", () => {
   it("flips Battle.status once a side's last fighter faints", async () => {
     const teamA = await makeTeam("win-a", 100, 50);
     const teamB = await makeTeam("win-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     // Pre-faint every side B fighter except the active one, so the last hit ends the battle.
     await prisma.battleFighter.updateMany({
@@ -280,17 +287,13 @@ describe("battle-engine", () => {
       data: { currentHp: 0, fainted: true },
     });
 
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: LETHAL(),
-        sideB: attack(5, "maxHp"),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: LETHAL(), sideB: attack(5, "maxHp") });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "attack" });
     expect(state.status).toBe("team_a_won");
     expect(state.winner).toBe("A");
+    const end = allEvents(state).find((e) => e.kind === "battle_end");
+    expect(end?.text).toBe("Player 1 wins the battle!");
 
     spy.mockRestore();
   });
@@ -298,7 +301,7 @@ describe("battle-engine", () => {
   it("a switch preempts the opponent's attack, which lands on the newly-active fighter", async () => {
     const teamA = await makeTeam("switch-preempt-a", 100, 50);
     const teamB = await makeTeam("switch-preempt-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const state = await submitTurnAction(battle.id, { type: "switch", toSlot: 1 });
 
@@ -308,29 +311,16 @@ describe("battle-engine", () => {
     expect(moveEntry?.targetName).toBe(teamA[1].name);
   });
 
-  it("carries a status applied on one turn into the next turn's resolution context", async () => {
+  it("carries a status applied on one turn into the next turn's resolution context, effects included", async () => {
     const teamA = await makeTeam("status-a", 100, 60);
     const teamB = await makeTeam("status-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
-
-    const sleepPowder: TurnActionOutcome = {
-      opponent: {
-        damage: null,
-        heal: null,
-        statusAdded: [{ name: S("drowsy"), duration: 3 }],
-        statusRemoved: [],
-      },
-      self: { damage: null, heal: null, statusAdded: [], statusRemoved: [] },
-    };
+    const battle = await aiBattle(teamA, teamB);
 
     // Capability scales how long a condition lasts, so pin it to the maximum
     // to assert the referee's reported duration unscaled.
     const capSpy = mockMoveStats(MAX_CAPABILITY);
-    const statusSpy = mockStatusTraits(0);
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: { sideA: sleepPowder, sideB: attack(1, "maxHp") },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const statusSpy = mockStatusTraits(0, "bane", [{ kind: "attack_modifier", magnitude: -20 }]);
+    const spy = mockReferee({ sideA: statusMove(S("drowsy"), 3), sideB: attack(1, "maxHp") });
 
     await submitTurnAction(battle.id, { type: "move", text: "sleep powder" });
     spy.mockClear();
@@ -339,9 +329,13 @@ describe("battle-engine", () => {
     expect(spy).toHaveBeenCalledTimes(1);
     const context = spy.mock.calls[0][0];
     // A status applied on turn 1 is active from turn 2 onward, and reaches the
-    // referee in place of the prose transcript it replaced.
-    expect(context.sideB.fighter.statuses).toEqual([{ name: S("drowsy"), turnsRemaining: 3 }]);
+    // referee with the numbers the engine applies for it.
+    expect(context.sideB.fighter.statuses).toEqual([
+      { name: S("drowsy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }] },
+    ]);
     expect(context.sideA.fighter.statuses).toEqual([]);
+    // Speed and HP are deliberately not part of what the referee sees.
+    expect(Object.keys(context.sideA.fighter).sort()).toEqual(["name", "statuses"]);
 
     statusSpy.mockRestore();
     capSpy.mockRestore();
@@ -351,16 +345,10 @@ describe("battle-engine", () => {
   it("stores the referee's reported effectiveness on the log row, hidden from the public battle state", async () => {
     const teamA = await makeTeam("effectiveness-a", 100, 50);
     const teamB = await makeTeam("effectiveness-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const capSpy = mockMoveStats(50);
-    const turnSpy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: attack(50),
-        sideB: attack(20),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const turnSpy = mockReferee({ sideA: attack(50), sideB: attack(20) });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "attack" });
     expect(state.log.some((e) => "effectiveness" in e)).toBe(false);
@@ -378,15 +366,9 @@ describe("battle-engine", () => {
   it("stores null effectiveness for an action cancelled by an earlier faint this same turn", async () => {
     const teamA = await makeTeam("effectiveness-cancel-a", 20, 50);
     const teamB = await makeTeam("effectiveness-cancel-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
-    const turnSpy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: LETHAL(),
-        sideB: LETHAL(),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const turnSpy = mockReferee({ sideA: LETHAL(), sideB: LETHAL() });
 
     await submitTurnAction(battle.id, { type: "move", text: "attack" });
 
@@ -396,32 +378,26 @@ describe("battle-engine", () => {
 
     turnSpy.mockRestore();
   });
+
+  it("refuses to act for an AI-controlled side", async () => {
+    const teamA = await makeTeam("not-yours-a", 100, 50);
+    const teamB = await makeTeam("not-yours-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    await expect(submitAction(battle.id, "B", { type: "move", text: "attack" })).rejects.toMatchObject({
+      code: "not_your_side",
+    } satisfies Partial<BattleEngineError>);
+  });
 });
 
-describe("status effects", () => {
-  function statusMove(name: string, duration: number): TurnActionOutcome {
-    return {
-      opponent: {
-        damage: null,
-        heal: null,
-        statusAdded: [{ name, duration }],
-        statusRemoved: [],
-      },
-      self: { damage: null, heal: null, statusAdded: [], statusRemoved: [] },
-    };
-  }
-
+describe("status lifecycle", () => {
   it("counts a status down and expires it, feeding each turn's remaining count to the referee", async () => {
     const teamA = await makeTeam("status-count-a", 200, 60);
     const teamB = await makeTeam("status-count-b", 200, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const capSpy = mockMoveStats(MAX_CAPABILITY);
     const statusSpy = mockStatusTraits(0);
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: { sideA: statusMove(S("asleep"), 2), sideB: attack(1, "maxHp") },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: statusMove(S("dozy"), 2), sideB: attack(1, "maxHp") });
 
     const seen: number[][] = [];
     for (let turn = 1; turn <= 4; turn++) {
@@ -443,7 +419,7 @@ describe("status effects", () => {
       include: { status: true },
     });
     expect(rows).toHaveLength(1);
-    expect(rows[0].status.name).toBe(S("asleep"));
+    expect(rows[0].status.name).toBe(S("dozy"));
 
     statusSpy.mockRestore();
     capSpy.mockRestore();
@@ -453,21 +429,19 @@ describe("status effects", () => {
   it("clears a status early when the clearChance roll hits", async () => {
     const teamA = await makeTeam("status-clear-a", 200, 60);
     const teamB = await makeTeam("status-clear-b", 200, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const capSpy = mockMoveStats(MAX_CAPABILITY);
     const statusSpy = mockStatusTraits(100);
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: { sideA: statusMove(S("dazed"), 5), sideB: attack(1, "maxHp") },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: statusMove(S("dazed"), 5), sideB: attack(1, "maxHp") });
 
     await submitTurnAction(battle.id, { type: "move", text: "sleep powder" });
     spy.mockClear();
     // clearChance 100 means the wake-up roll always succeeds, so the referee
     // is shown a fighter with nothing on it.
-    await submitTurnAction(battle.id, { type: "move", text: "sleep powder" });
+    const state = await submitTurnAction(battle.id, { type: "move", text: "sleep powder" });
     expect(spy.mock.calls[0][0].sideB.fighter.statuses).toEqual([]);
+    expect(allEvents(state).some((e) => e.kind === "status_cleared")).toBe(true);
 
     statusSpy.mockRestore();
     capSpy.mockRestore();
@@ -477,20 +451,14 @@ describe("status effects", () => {
   it("wipes statuses when a fighter leaves the field", async () => {
     const teamA = await makeTeam("status-switch-a", 200, 60);
     const teamB = await makeTeam("status-switch-b", 200, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const capSpy = mockMoveStats(MAX_CAPABILITY);
     const statusSpy = mockStatusTraits(0);
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: attack(1, "maxHp"),
-        sideB: statusMove(S("burning"), 5),
-      },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: attack(1, "maxHp"), sideB: statusMove(S("smoky"), 5) });
 
     const afflicted = await submitTurnAction(battle.id, { type: "move", text: "attack" });
-    expect(afflicted.sideA.fighters[0].statuses.map((st) => st.name)).toEqual([S("burning")]);
+    expect(afflicted.sideA.fighters[0].statuses.map((st) => st.name)).toEqual([S("smoky")]);
 
     const afterSwitch = await submitTurnAction(battle.id, { type: "switch", toSlot: 1 });
     expect(afterSwitch.sideA.fighters[0].statuses).toEqual([]);
@@ -503,23 +471,20 @@ describe("status effects", () => {
   it("drains: the caster recovers HP scaled off the damage it just dealt", async () => {
     const teamA = await makeTeam("drain-a", 100, 60);
     const teamB = await makeTeam("drain-b", 100, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
     await prisma.battleFighter.updateMany({
       where: { battleId: battle.id, side: "A", slot: 0 },
       data: { currentHp: 10 },
     });
 
     const capSpy = mockMoveStats(50);
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: {
-          opponent: { damage: { percent: 100, of: "capability" }, heal: null, statusAdded: [], statusRemoved: [] },
-          self: { damage: null, heal: { percent: 100, of: "damageDealt" }, statusAdded: [], statusRemoved: [] },
-        },
-        sideB: null,
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: { percent: 100, of: "capability" }, statusAdded: [], statusRemoved: [] },
+        self: { damage: null, heal: { percent: 100, of: "damageDealt" }, statusAdded: [], statusRemoved: [] },
       },
-    } satisfies LlmResult<TurnResolutionResult>);
+      sideB: null,
+    });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "leech seed" }, cyclingRng([0.9999, 0.25, 0.9999]));
     const raw = resolveAttackDamage({ percent: 100, of: "capability" }, { capability: 50, maxHp: 100, damageDealt: 0 });
@@ -535,18 +500,15 @@ describe("status effects", () => {
   it("self-destructs: a full self-damage cost knocks the caster out regardless of its stats", async () => {
     const teamA = await makeTeam("boom-a", 100, 60);
     const teamB = await makeTeam("boom-b", 200, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        sideA: {
-          opponent: { damage: { percent: 50, of: "maxHp" }, heal: null, statusAdded: [], statusRemoved: [] },
-          self: { damage: { percent: 100, of: "maxHp" }, heal: null, statusAdded: [], statusRemoved: [] },
-        },
-        sideB: null,
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: { percent: 50, of: "maxHp" }, statusAdded: [], statusRemoved: [] },
+        self: { damage: { percent: 100, of: "maxHp" }, heal: null, statusAdded: [], statusRemoved: [] },
       },
-    } satisfies LlmResult<TurnResolutionResult>);
+      sideB: null,
+    });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "self-destruct" });
     expect(state.sideA.fighters[0].fainted).toBe(true);
@@ -558,42 +520,394 @@ describe("status effects", () => {
   });
 });
 
+describe("mechanical status effects", () => {
+  it("damage over time ticks at the end of each active turn and can faint the carrier", async () => {
+    const teamA = await makeTeam("dot-a", 200, 60);
+    // 10% of 30 max HP = 3 per tick.
+    const teamB = await makeTeam("dot-b", 30, 40);
+    const battle = await aiBattle(teamA, teamB);
+
+    const capSpy = mockMoveStats(MAX_CAPABILITY);
+    const statusSpy = mockStatusTraits(0, "bane", [{ kind: "damage_over_time", magnitude: 10 }]);
+    const spy = mockReferee({ sideA: statusMove(S("smoulder"), 3), sideB: null });
+
+    // Turn 1 applies the condition; nothing ticks yet.
+    const t1 = await submitTurnAction(battle.id, { type: "move", text: "ember" });
+    expect(t1.sideB.fighters[0].currentHp).toBe(30);
+    expect(allEvents(t1).some((e) => e.kind === "status_damage")).toBe(false);
+
+    // Turn 2: the condition is active, so it burns at the end of the turn.
+    const t2 = await submitTurnAction(battle.id, { type: "move", text: "ember" });
+    expect(t2.sideB.fighters[0].currentHp).toBe(27);
+    const tick = t2.batches[t2.batches.length - 1].events.find((e) => e.kind === "status_damage");
+    expect(tick?.target).toBe("B");
+    expect(tick?.text).toContain(S("smoulder"));
+    expect(tick?.activeHp.B).toBe(27);
+
+    // Whittle the carrier down so the next tick is the one that fells it.
+    await prisma.battleFighter.updateMany({ where: { battleId: battle.id, side: "B", slot: 0 }, data: { currentHp: 2 } });
+    const t3 = await submitTurnAction(battle.id, { type: "move", text: "ember" });
+    const kinds = t3.batches[t3.batches.length - 1].events.map((e) => e.kind);
+    expect(kinds.indexOf("faint")).toBeGreaterThan(kinds.indexOf("status_damage"));
+    // The AI replaced its fainted fighter in the same batch.
+    expect(t3.sideB.activeSlot).toBe(1);
+
+    statusSpy.mockRestore();
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("heal over time recovers HP at the end of the turn, capped at max", async () => {
+    const teamA = await makeTeam("hot-a", 100, 60);
+    const teamB = await makeTeam("hot-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    await prisma.battleFighter.updateMany({ where: { battleId: battle.id, side: "A", slot: 0 }, data: { currentHp: 95 } });
+
+    const capSpy = mockMoveStats(MAX_CAPABILITY);
+    const statusSpy = mockStatusTraits(0, "boon", [{ kind: "heal_over_time", magnitude: 10 }]);
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: null, statusAdded: [], statusRemoved: [] },
+        self: { damage: null, heal: null, statusAdded: [{ name: S("mending"), duration: 3 }], statusRemoved: [] },
+      },
+      sideB: null,
+    });
+
+    await submitTurnAction(battle.id, { type: "move", text: "meditate" });
+    const t2 = await submitTurnAction(battle.id, { type: "move", text: "meditate" });
+    // 10% of 100 would be 10, but only 5 HP were missing.
+    expect(t2.sideA.fighters[0].currentHp).toBe(100);
+    expect(allEvents(t2).some((e) => e.kind === "status_heal" && e.text.includes("5 HP"))).toBe(true);
+
+    statusSpy.mockRestore();
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("skip_turn stops the carrier acting: the referee is not asked about its move", async () => {
+    const teamA = await makeTeam("skip-a", 200, 60);
+    const teamB = await makeTeam("skip-b", 200, 40);
+    const battle = await aiBattle(teamA, teamB);
+
+    const capSpy = mockMoveStats(MAX_CAPABILITY);
+    const statusSpy = mockStatusTraits(0, "bane", [{ kind: "skip_turn", magnitude: 100 }]);
+    const spy = mockReferee({ sideA: statusMove(S("napping"), 2), sideB: attack(1, "maxHp") });
+
+    const t1 = await submitTurnAction(battle.id, { type: "move", text: "sleep powder" });
+    spy.mockClear();
+    const t2 = await submitTurnAction(battle.id, { type: "move", text: "sleep powder" });
+
+    const context = spy.mock.calls[0][0];
+    expect(context.sideB.action).toBeNull();
+    expect(context.sideA.action?.moveText).toBe("sleep powder");
+    const skipped = allEvents(t2).find((e) => e.kind === "skipped");
+    expect(skipped?.side).toBe("B");
+    expect(skipped?.text).toContain(S("napping"));
+    // The sleeper took no action, so it dealt no damage this turn.
+    expect(t2.sideA.fighters[0].currentHp).toBe(t1.sideA.fighters[0].currentHp);
+
+    statusSpy.mockRestore();
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("skips the referee entirely when nobody can act, but still ticks the end of the turn", async () => {
+    const teamA = await makeTeam("skip-both-a", 200, 60);
+    const teamB = await makeTeam("skip-both-b", 200, 40);
+    const battle = await aiBattle(teamA, teamB);
+
+    const capSpy = mockMoveStats(MAX_CAPABILITY);
+    const statusSpy = mockStatusTraits(0, "bane", [{ kind: "skip_turn", magnitude: 100 }]);
+    const both: TurnActionOutcome = {
+      opponent: { damage: null, statusAdded: [{ name: S("stasis"), duration: 1 }], statusRemoved: [] },
+      self: { damage: null, heal: null, statusAdded: [{ name: S("stasis"), duration: 1 }], statusRemoved: [] },
+    };
+    const spy = mockReferee({ sideA: both, sideB: attack(1, "maxHp") });
+
+    await submitTurnAction(battle.id, { type: "move", text: "time stop" });
+    spy.mockClear();
+    const t2 = await submitTurnAction(battle.id, { type: "move", text: "time stop" });
+    expect(spy).not.toHaveBeenCalled();
+    expect(t2.turnNumber).toBe(2);
+    const kinds = t2.batches[t2.batches.length - 1].events.map((e) => e.kind);
+    expect(kinds.filter((k) => k === "skipped")).toHaveLength(2);
+    expect(kinds.filter((k) => k === "status_expired")).toHaveLength(2);
+
+    statusSpy.mockRestore();
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("attack and defense modifiers scale a hit before variance", async () => {
+    const run = async (label: string, effects: StatusEffectSpec[]) => {
+      const teamA = await makeTeam(`mod-${label}-a`, 200, 60);
+      const teamB = await makeTeam(`mod-${label}-b`, 200, 40);
+      const battle = await aiBattle(teamA, teamB);
+      const capSpy = mockMoveStats(100);
+      const statusSpy = mockStatusTraits(0, "bane", effects);
+      const spy = mockReferee({ sideA: statusMove(S(`mod-${label}`), 3), sideB: null });
+      await submitTurnAction(battle.id, { type: "move", text: "hex" });
+      // Turn 2: the afflicted side B attacks a fresh A; A does nothing.
+      spy.mockResolvedValue({ ok: true, data: { sideA: null, sideB: attack(100) } });
+      const t2 = await submitTurnAction(battle.id, { type: "move", text: "hex" }, cyclingRng([0.9999, 0.25, 0.9999]));
+      statusSpy.mockRestore();
+      capSpy.mockRestore();
+      spy.mockRestore();
+      return 200 - t2.sideA.fighters[0].currentHp;
+    };
+
+    const baseline = await run("none", []);
+    const weakened = await run("weak", [{ kind: "attack_modifier", magnitude: -50 }]);
+    expect(baseline).toBeGreaterThan(0);
+    expect(weakened).toBe(Math.round(baseline / 2));
+  });
+
+  it("defense modifiers on the target scale the damage it takes", async () => {
+    const teamA = await makeTeam("def-a", 200, 60);
+    const teamB = await makeTeam("def-b", 200, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const capSpy = mockMoveStats(100);
+    const statusSpy = mockStatusTraits(0, "boon", [{ kind: "defense_modifier", magnitude: 50 }]);
+    // A shields itself on turn 1, then both attack on turn 2.
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: null, statusAdded: [], statusRemoved: [] },
+        self: { damage: null, heal: null, statusAdded: [{ name: S("warded"), duration: 3 }], statusRemoved: [] },
+      },
+      sideB: null,
+    });
+    await submitTurnAction(battle.id, { type: "move", text: "ward" });
+    spy.mockResolvedValue({ ok: true, data: { sideA: attack(100), sideB: attack(100) } });
+    const t2 = await submitTurnAction(battle.id, { type: "move", text: "ward" }, cyclingRng([0.9999, 0.25, 0.9999]));
+    const takenByA = 200 - t2.sideA.fighters[0].currentHp;
+    const takenByB = 200 - t2.sideB.fighters[0].currentHp;
+    expect(takenByA).toBe(Math.round(takenByB / 2));
+
+    statusSpy.mockRestore();
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+});
+
+describe("two-player battles", () => {
+  it("waits for the second player, then starts when they join", async () => {
+    const teamA = await makeTeam("pvp-join-a", 100, 60);
+    const teamB = await makeTeam("pvp-join-b", 100, 40);
+    const { battle, token: tokenA } = await createBattle({ teamA: ids(teamA), mode: "pvp", nameA: "Ada" });
+
+    const waiting = await getBattleState(battle.id, { token: tokenA });
+    expect(waiting.status).toBe("waiting_for_opponent");
+    expect(waiting.mode).toBe("pvp");
+    expect(waiting.you).toBe("A");
+    expect(waiting.sideB.fighters).toEqual([]);
+    await expect(submitAction(battle.id, "A", { type: "move", text: "wait" })).rejects.toMatchObject({
+      code: "not_started",
+    } satisfies Partial<BattleEngineError>);
+
+    const { token: tokenB } = await joinBattle(battle.id, ids(teamB), "Bob");
+    const started = await getBattleState(battle.id, { token: tokenB });
+    expect(started.status).toBe("in_progress");
+    expect(started.you).toBe("B");
+    expect(started.names).toEqual({ A: "Ada", B: "Bob" });
+    expect(started.sideB.fighters).toHaveLength(TEAM_SIZE);
+
+    // A spectator with no token controls nothing; a second joiner is refused.
+    expect((await getBattleState(battle.id)).you).toBeNull();
+    await expect(joinBattle(battle.id, ids(teamB))).rejects.toMatchObject({
+      code: "already_joined",
+    } satisfies Partial<BattleEngineError>);
+  });
+
+  it("holds the first action until the other side chooses, then resolves once", async () => {
+    const teamA = await makeTeam("pvp-turn-a", 100, 60);
+    const teamB = await makeTeam("pvp-turn-b", 100, 40);
+    const { battle } = await createBattle({ teamA: ids(teamA), mode: "pvp" });
+    await joinBattle(battle.id, ids(teamB));
+
+    const capSpy = mockMoveStats(50);
+    const spy = mockReferee({ sideA: attack(50), sideB: attack(50) });
+
+    const afterA = await submitAction(battle.id, "A", { type: "move", text: "jab" });
+    expect(afterA.turnNumber).toBe(0);
+    expect(afterA.pending).toEqual({ A: true, B: false });
+    expect(afterA.batches).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
+
+    const afterB = await submitAction(battle.id, "B", { type: "move", text: "poke" });
+    expect(afterB.turnNumber).toBe(1);
+    expect(afterB.pending).toEqual({ A: false, B: false });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(afterB.sideA.fighters[0].currentHp).toBeLessThan(100);
+    expect(afterB.sideB.fighters[0].currentHp).toBeLessThan(100);
+
+    // Both players read the same beats back: the batch is persisted and the
+    // cursor hands out only what a client has not seen.
+    const fromA = await getBattleState(battle.id, { afterBatchId: 0 });
+    expect(fromA.batches).toHaveLength(1);
+    expect(fromA.batches[0].events.filter((e) => e.kind === "move")).toHaveLength(2);
+    const caughtUp = await getBattleState(battle.id, { afterBatchId: fromA.latestBatchId });
+    expect(caughtUp.batches).toEqual([]);
+
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("lets a side replace a fainted fighter for free while the other side's choice stays pending", async () => {
+    const teamA = await makeTeam("pvp-faint-a", 20, 60);
+    const teamB = await makeTeam("pvp-faint-b", 100, 40);
+    const { battle } = await createBattle({ teamA: ids(teamA), mode: "pvp" });
+    await joinBattle(battle.id, ids(teamB));
+
+    const spy = mockReferee({ sideA: attack(1, "maxHp"), sideB: LETHAL() });
+    await submitAction(battle.id, "A", { type: "move", text: "jab" });
+    const t1 = await submitAction(battle.id, "B", { type: "move", text: "smash" });
+    expect(t1.sideA.needsSwitch).toBe(true);
+
+    // B picks its next move first; A must still replace its fighter.
+    const bPending = await submitAction(battle.id, "B", { type: "move", text: "smash" });
+    expect(bPending.pending).toEqual({ A: false, B: true });
+    await expect(submitAction(battle.id, "A", { type: "move", text: "jab" })).rejects.toMatchObject({
+      code: "must_switch",
+    } satisfies Partial<BattleEngineError>);
+
+    const replaced = await submitAction(battle.id, "A", { type: "switch", toSlot: 1 });
+    expect(replaced.turnNumber).toBe(1);
+    expect(replaced.sideA.activeSlot).toBe(1);
+    expect(replaced.pending).toEqual({ A: false, B: true });
+
+    // Now A chooses, and the held action from B resolves against the newcomer.
+    spy.mockResolvedValue({ ok: true, data: { sideA: attack(1, "maxHp"), sideB: attack(10, "maxHp") } });
+    const t2 = await submitAction(battle.id, "A", { type: "move", text: "jab" });
+    expect(t2.turnNumber).toBe(2);
+    expect(t2.sideA.fighters[1].currentHp).toBeLessThan(20);
+
+    spy.mockRestore();
+  });
+});
+
+describe("knockouts", () => {
+  it("announces a faint only after the move that caused it, never in the first mover's beats", async () => {
+    // A is faster and survives its own move; B's attack then knocks A out.
+    const teamA = await makeTeam("faint-order-a", 20, 60);
+    const teamB = await makeTeam("faint-order-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const spy = mockReferee({ sideA: attack(5, "maxHp"), sideB: LETHAL() });
+
+    const state = await submitTurnAction(battle.id, { type: "move", text: "jab" });
+    const kinds = allEvents(state).map((e) => e.kind);
+    const secondMove = kinds.indexOf("move", 1);
+    expect(kinds.indexOf("faint")).toBeGreaterThan(secondMove);
+    // And the first mover's HP snapshot on its own beats is still full.
+    expect(allEvents(state)[0].activeHp.A).toBe(20);
+
+    spy.mockRestore();
+  });
+
+  it("never reports more damage than the target had left", async () => {
+    const teamA = await makeTeam("overkill-a", 100, 60);
+    const teamB = await makeTeam("overkill-b", 30, 40);
+    const battle = await aiBattle(teamA, teamB);
+    await prisma.battleFighter.updateMany({ where: { battleId: battle.id, side: "B", slot: 0 }, data: { currentHp: 7 } });
+    const spy = mockReferee({ sideA: LETHAL(), sideB: null });
+
+    const state = await submitTurnAction(battle.id, { type: "move", text: "smash" });
+    const hit = allEvents(state).find((e) => e.kind === "damage" && e.text.includes("took"));
+    expect(hit?.text).toContain("took 7 damage");
+    const row = await prisma.battleLogEntry.findFirst({ where: { battleId: battle.id, actionType: "move" } });
+    expect(row?.damageDealt).toBe(7);
+
+    spy.mockRestore();
+  });
+});
+
+describe("the field", () => {
+  it("a move can set a field condition that the referee sees from the next turn and that expires on time", async () => {
+    const teamA = await makeTeam("field-a", 200, 60);
+    const teamB = await makeTeam("field-b", 200, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const capSpy = mockMoveStats(MAX_CAPABILITY);
+    const spy = mockReferee({
+      sideA: { ...attack(0, "maxHp"), environment: { name: "raining", duration: 2 } },
+      sideB: null,
+    });
+
+    const t1 = await submitTurnAction(battle.id, { type: "move", text: "rain dance" });
+    expect(spy.mock.calls[0][0].environment).toBeNull();
+    expect(allEvents(t1).some((e) => e.kind === "environment" && e.text === "It is now raining!")).toBe(true);
+    expect(t1.environment).toEqual({ name: "raining", turnsRemaining: 2 });
+
+    spy.mockResolvedValue({ ok: true, data: { sideA: attack(1, "maxHp"), sideB: null } });
+    spy.mockClear();
+    await submitTurnAction(battle.id, { type: "move", text: "water spout" });
+    expect(spy.mock.calls[0][0].environment).toEqual({ name: "raining", turnsRemaining: 2 });
+
+    spy.mockClear();
+    const t3 = await submitTurnAction(battle.id, { type: "move", text: "water spout" });
+    expect(spy.mock.calls[0][0].environment).toEqual({ name: "raining", turnsRemaining: 1 });
+    const kinds = t3.batches[t3.batches.length - 1].events.map((e) => e.kind);
+    expect(kinds.indexOf("environment_expired")).toBeGreaterThan(kinds.lastIndexOf("move"));
+    expect(t3.environment).toBeNull();
+
+    // The field survives a switch, unlike a fighter's own conditions.
+    spy.mockResolvedValue({
+      ok: true,
+      data: { sideA: { ...attack(0, "maxHp"), environment: { name: "dark", duration: 3 } }, sideB: null },
+    });
+    await submitTurnAction(battle.id, { type: "move", text: "eclipse" });
+    const afterSwitch = await submitTurnAction(battle.id, { type: "switch", toSlot: 1 });
+    expect(afterSwitch.environment?.name).toBe("dark");
+
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("picks an arena at creation and reports it", async () => {
+    const teamA = await makeTeam("arena-a");
+    const teamB = await makeTeam("arena-b");
+    const battle = await aiBattle(teamA, teamB);
+    const state = await getBattleState(battle.id);
+    expect(typeof state.arena).toBe("string");
+    expect(state.arena.length).toBeGreaterThan(0);
+  });
+});
+
 describe("turn events", () => {
   it("emits beats in resolution order: wake-ups, first mover, second mover, expiries", async () => {
     const teamA = await makeTeam("events-a", 200, 60);
     const teamB = await makeTeam("events-b", 200, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const capSpy = mockMoveStats(MAX_CAPABILITY);
     const statusSpy = mockStatusTraits(0);
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: {
-        // Side A is faster, so its beats must come first.
-        sideA: {
-          opponent: {
-            damage: { percent: 20, of: "capability" },
-            heal: null,
-            statusAdded: [{ name: S("chilled"), duration: 1 }],
-            statusRemoved: [],
-          },
-          self: { damage: null, heal: null, statusAdded: [], statusRemoved: [] },
+    const spy = mockReferee({
+      // Side A is faster, so its beats must come first.
+      sideA: {
+        opponent: {
+          damage: { percent: 20, of: "capability" },
+          statusAdded: [{ name: S("chilled"), duration: 1 }],
+          statusRemoved: [],
         },
-        sideB: attack(10, "capability"),
+        self: { damage: null, heal: null, statusAdded: [], statusRemoved: [] },
       },
-    } satisfies LlmResult<TurnResolutionResult>);
+      sideB: attack(10, "capability"),
+    });
 
     const first = await submitTurnAction(battle.id, { type: "move", text: "frost jab" });
-    const kinds = first.events.map((e) => e.kind);
+    const events = allEvents(first);
+    const kinds = events.map((e) => e.kind);
 
     // The faster side's move opens the turn, and every beat of it lands before
     // the slower side's move begins.
     expect(kinds[0]).toBe("move");
-    expect(first.events[0].side).toBe("A");
+    expect(events[0].side).toBe("A");
     const secondMoveAt = kinds.indexOf("move", 1);
     expect(secondMoveAt).toBeGreaterThan(0);
-    expect(first.events[secondMoveAt].side).toBe("B");
+    expect(events[secondMoveAt].side).toBe("B");
     expect(kinds.slice(0, secondMoveAt).every((k) => k !== "status_expired")).toBe(true);
+    // A damage beat names the fighter it happened to, not the one that swung.
+    const hit = events.find((e) => e.kind === "damage");
+    expect(hit?.side).toBe("A");
+    expect(hit?.target).toBe("B");
 
     // A 1-turn condition applied on turn 1 is active on turn 2 and expires at
     // the END of turn 2 — after both sides have acted, never before. The move
@@ -601,9 +915,9 @@ describe("turn events", () => {
     spy.mockResolvedValue({
       ok: true,
       data: { sideA: attack(20, "capability"), sideB: attack(10, "capability") },
-    } satisfies LlmResult<TurnResolutionResult>);
+    });
     const second = await submitTurnAction(battle.id, { type: "move", text: "frost jab" });
-    const secondKinds = second.events.map((e) => e.kind);
+    const secondKinds = second.batches[second.batches.length - 1].events.map((e) => e.kind);
     const expiredAt = secondKinds.indexOf("status_expired");
     expect(expiredAt).toBeGreaterThan(secondKinds.lastIndexOf("move"));
 
@@ -615,23 +929,21 @@ describe("turn events", () => {
   it("steps HP alongside the beats rather than jumping to the end state", async () => {
     const teamA = await makeTeam("events-hp-a", 200, 60);
     const teamB = await makeTeam("events-hp-b", 200, 40);
-    const battle = await createBattle(teamA.map((f) => f.id), teamB.map((f) => f.id));
+    const battle = await aiBattle(teamA, teamB);
 
     const capSpy = mockMoveStats(100);
-    const spy = vi.spyOn(MockLLM.prototype, "resolveTurn").mockResolvedValue({
-      ok: true,
-      data: { sideA: attack(50, "capability"), sideB: attack(50, "capability") },
-    } satisfies LlmResult<TurnResolutionResult>);
+    const spy = mockReferee({ sideA: attack(50, "capability"), sideB: attack(50, "capability") });
 
     const result = await submitTurnAction(battle.id, { type: "move", text: "attack" });
+    const events = allEvents(result);
 
     // Side B still has full HP on the opening beat, and has taken damage by
     // the time the first mover's damage beat lands.
-    expect(result.events[0].activeHp.B).toBe(200);
-    const firstDamage = result.events.find((e) => e.kind === "damage");
+    expect(events[0].activeHp.B).toBe(200);
+    const firstDamage = events.find((e) => e.kind === "damage");
     expect(firstDamage?.activeHp.B).toBeLessThan(200);
     // The final beat agrees with the settled state.
-    const last = result.events[result.events.length - 1];
+    const last = events[events.length - 1];
     expect(last.activeHp.A).toBe(result.sideA.fighters[0].currentHp);
     expect(last.activeHp.B).toBe(result.sideB.fighters[0].currentHp);
 

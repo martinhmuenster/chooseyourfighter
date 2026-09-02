@@ -1,56 +1,83 @@
+import type { Status, StatusEffect as StatusEffectRow } from "@prisma/client";
 import { prisma } from "./db";
 import { getLLMProvider } from "./llm";
 import type { ActiveStatus, StatusEffect, StatusValence } from "./llm";
+import { summarizeEffects, type MechanicalSummary, type StatusEffectSpec } from "./status-effects";
 import { isDev } from "./utils";
 
-// Status effects are free text and the engine never interprets them — it only
-// counts turns and rolls the condition's clearChance. What "asleep" or
-// "muscles tired" means is decided by the LLM each turn when it judges
+// Status conditions are free text. The engine applies each condition's
+// standing mechanical effects (see status-effects.ts), counts turns, and
+// rolls the condition's clearChance; what "asleep" or "muscles tired" means
+// for a *specific move* is still decided by the LLM each turn when it judges
 // effectiveness, which is what lets arbitrary conditions work with no registry.
 //
-// A condition's volatility and valence live on the shared Status row rather
-// than on each application. That means "asleep" behaves identically in every
-// battle, and reapplying it can no longer silently rewrite how flaky it is.
+// A condition's volatility, valence, and effects live on the shared Status
+// row rather than on each application. That means "asleep" behaves
+// identically in every battle, and reapplying it can no longer silently
+// rewrite how flaky it is.
 //
 // Lifecycle of a status applied on turn N with duration D:
 //   turn N      applied, activeFromTurn = N + 1, not yet visible
-//   turn N+1    clearChance rolled; if it survives the LLM sees it; -1 at end
+//   turn N+1    clearChance rolled; if it survives the LLM sees it and its
+//               effects apply; -1 at end
 //   ...         repeats until turnsRemaining hits 0 or a roll clears it
 export type StatusChange = { applied: string[]; removed: string[] };
+
+export type StatusWithEffects = Status & { effects: StatusEffectRow[] };
 
 export function normalizeStatusName(raw: string): string {
   return raw.toLowerCase().trim().replace(/\s+/g, " ");
 }
 
+export function toEffectSpecs(rows: StatusEffectRow[]): StatusEffectSpec[] {
+  return rows.map((r) => ({ kind: r.kind, magnitude: r.magnitude })) as StatusEffectSpec[];
+}
+
 // Judged once per condition name for the whole game, so the twentieth fighter
 // to fall asleep costs no LLM call.
-export async function getOrCreateStatus(rawName: string) {
+export async function getOrCreateStatus(rawName: string): Promise<StatusWithEffects | null> {
   const name = normalizeStatusName(rawName);
   if (!name) return null;
 
-  const cached = await prisma.status.findUnique({ where: { name } });
+  const cached = await prisma.status.findUnique({ where: { name }, include: { effects: true } });
   if (cached) return cached;
 
   if (isDev) console.log(`[chooseyourfighter] status "${name}" — no traits cached, calling LLM`);
 
   const traits = await getLLMProvider().judgeStatusTraits(name);
   // A traits failure must not block the turn: the schema defaults make the
-  // condition a non-volatile bane, which is the safe reading.
+  // condition a non-volatile bane with no mechanical effects, which is the
+  // safe reading — the referee still interprets the name.
   const data = traits.ok
-    ? { clearChance: traits.data.clearChance, valence: traits.data.valence, reasoning: traits.data.reasoning }
+    ? {
+        clearChance: traits.data.clearChance,
+        valence: traits.data.valence,
+        reasoning: traits.data.reasoning,
+        effects: { create: traits.data.effects.map((e) => ({ kind: e.kind, magnitude: e.magnitude })) },
+      }
     : {};
 
   // Two turns can race on the same brand-new condition; the loser just reads
   // the row the winner wrote.
-  return prisma.status.create({ data: { name, ...data } }).catch(async () => {
-    const existing = await prisma.status.findUnique({ where: { name } });
-    if (!existing) throw new Error(`Failed to create or find status "${name}"`);
-    return existing;
-  });
+  return prisma.status
+    .create({ data: { name, ...data }, include: { effects: true } })
+    .catch(async () => {
+      const existing = await prisma.status.findUnique({ where: { name }, include: { effects: true } });
+      if (!existing) throw new Error(`Failed to create or find status "${name}"`);
+      return existing;
+    });
 }
 
 function isActive(activeFromTurn: number, turnNumber: number): boolean {
   return activeFromTurn <= turnNumber;
+}
+
+function toActiveStatus(row: { turnsRemaining: number; status: StatusWithEffects }): ActiveStatus {
+  return {
+    name: row.status.name,
+    turnsRemaining: row.turnsRemaining,
+    effects: toEffectSpecs(row.status.effects),
+  };
 }
 
 // Start of turn: roll each active condition's early-clear chance. Survivors are
@@ -66,7 +93,7 @@ export async function tickStatuses(
 ): Promise<StatusTick> {
   const rows = await prisma.battleFighterStatus.findMany({
     where: { battleFighterId },
-    include: { status: true },
+    include: { status: { include: { effects: true } } },
     orderBy: { id: "asc" },
   });
 
@@ -80,7 +107,7 @@ export async function tickStatuses(
       cleared.push(row.status.name);
       continue;
     }
-    survivors.push({ name: row.status.name, turnsRemaining: row.turnsRemaining });
+    survivors.push(toActiveStatus(row));
   }
 
   if (clearedIds.length) {
@@ -89,11 +116,37 @@ export async function tickStatuses(
   return { survivors, cleared };
 }
 
+// Every condition on a fighter, active or not yet. The end-of-turn tick
+// filters this to the names that were in force at the start of the turn: a
+// condition refreshed this turn keeps ticking, a cured one is gone, and a
+// brand-new one waits for next turn.
+export async function loadStatuses(battleFighterId: number): Promise<ActiveStatus[]> {
+  const rows = await prisma.battleFighterStatus.findMany({
+    where: { battleFighterId },
+    include: { status: { include: { effects: true } } },
+    orderBy: { id: "asc" },
+  });
+  return rows.map(toActiveStatus);
+}
+
+export function mechanicalSummary(statuses: ActiveStatus[]): MechanicalSummary {
+  return summarizeEffects(statuses.map((s) => s.effects));
+}
+
+// The condition to blame when a fighter cannot act: the most incapacitating
+// one it carries.
+export function mostIncapacitating(statuses: ActiveStatus[]): string | null {
+  let best: { name: string; chance: number } | null = null;
+  for (const s of statuses) {
+    for (const e of s.effects) {
+      if (e.kind === "skip_turn" && (!best || e.magnitude > best.chance)) best = { name: s.name, chance: e.magnitude };
+    }
+  }
+  return best?.name ?? null;
+}
+
 // End of turn: age every active condition by one and drop the spent ones.
-export async function decrementStatuses(
-  battleFighterId: number,
-  turnNumber: number
-): Promise<string[]> {
+export async function decrementStatuses(battleFighterId: number, turnNumber: number): Promise<string[]> {
   const rows = await prisma.battleFighterStatus.findMany({
     where: { battleFighterId },
     include: { status: true },
@@ -226,10 +279,13 @@ export async function clearStatuses(battleFighterId: number): Promise<void> {
 //                                 fighter that shakes a condition off acts
 //                                 freely this turn and the referee is never
 //                                 asked to judge a state that has just ended
-//   expiry (duration runs out)    at the end of the turn, so a condition's
-//                                 last turn is a real turn — expiring earlier
-//                                 would make a 1-turn status do nothing at all
+//   expiry (duration runs out)    at the end of the turn, after that turn's
+//                                 over-time tick, so a condition's last turn
+//                                 is a real turn — expiring earlier would make
+//                                 a 1-turn status do nothing at all
 //   a cure from a move            when that move resolves; the cured fighter's
 //                                 own action this turn was already judged, so
-//                                 the relief lands from the next turn
+//                                 the relief lands from the next turn — except
+//                                 that a cured condition no longer ticks at
+//                                 the end of this one
 //   a newly applied condition     from the next turn (activeFromTurn)

@@ -21,7 +21,7 @@ describe("fighter-service", () => {
     expect(result.found).toBe(true);
     if (!result.found) return;
     expect(result.source).toBe("llm");
-    expect(result.fighter.hp).toBeGreaterThanOrEqual(0);
+    expect(result.fighter.hp).toBeGreaterThanOrEqual(5);
     expect(result.fighter.hp).toBeLessThanOrEqual(127);
     expect(result.fighter.speed).toBeGreaterThanOrEqual(0);
     expect(result.fighter.speed).toBeLessThanOrEqual(127);
@@ -45,7 +45,7 @@ describe("fighter-service", () => {
   });
 
   it("hits the cache on a repeat lookup without calling the LLM again", async () => {
-    const spy = vi.spyOn(MockLLM.prototype, "generateFighterStats");
+    const spy = vi.spyOn(MockLLM.prototype, "generateFighterProfile");
 
     const first = await getOrCreateFighter(testName);
     expect(first.found && first.source).toBe("llm");
