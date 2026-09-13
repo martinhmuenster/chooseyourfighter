@@ -57,7 +57,7 @@ export function FighterCard({
         disabled={!onClick}
         aria-label={`${fighter.name}: HP ${fighter.hp}, speed ${fighter.speed}`}
         className={[
-          "relative flex w-28 flex-col items-center gap-1.5 border-2 p-2 text-center transition",
+          "relative flex w-full min-w-0 flex-col items-center gap-1.5 border-2 p-2 text-center transition sm:w-28",
           selected ? "border-emerald-400 bg-emerald-950/40" : "border-zinc-700 bg-zinc-900 hover:border-zinc-400",
           onClick ? "cursor-pointer" : "cursor-default",
         ].join(" ")}
@@ -68,7 +68,7 @@ export function FighterCard({
           </span>
         )}
         <PixelEmoji emoji={fighter.emoji} size={56} grid={18} />
-        <span className="w-full truncate font-pixel text-[8px] leading-tight text-zinc-200">{fighter.name}</span>
+        <span className="w-full break-words font-pixel text-[8px] leading-tight text-zinc-200">{fighter.name}</span>
       </button>
 
       {hovered && (

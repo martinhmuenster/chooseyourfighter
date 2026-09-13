@@ -7,7 +7,7 @@ import { api } from "@/lib/client/api";
 import { PixelEmoji } from "./PixelEmoji";
 
 const button =
-  "font-pixel text-[10px] leading-tight border-2 border-zinc-300 bg-zinc-800 px-3 py-2.5 text-left text-zinc-100 hover:bg-zinc-700 hover:border-white active:translate-y-px disabled:opacity-40 disabled:hover:bg-zinc-800 disabled:hover:border-zinc-300";
+  "font-pixel text-[10px] leading-tight min-w-0 break-words border-2 border-zinc-300 bg-zinc-800 px-3 py-2.5 text-left text-zinc-100 hover:bg-zinc-700 hover:border-white active:translate-y-px disabled:opacity-40 disabled:hover:bg-zinc-800 disabled:hover:border-zinc-300";
 
 function Prompt({ children }: { children: React.ReactNode }) {
   return <p className="font-pixel text-[11px] leading-relaxed text-zinc-200">{children}</p>;
@@ -25,7 +25,7 @@ function TeamPicker({
   onPick: (slot: number) => void;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2">
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
       {fighters.map((f) => {
         const unavailable = f.fainted || f.slot === activeSlot || disabled;
         return (
@@ -34,11 +34,11 @@ function TeamPicker({
             type="button"
             disabled={unavailable}
             onClick={() => onPick(f.slot)}
-            className={`${button} flex items-center gap-2`}
+            className={`${button} flex items-center gap-2 min-w-0`}
           >
-            <PixelEmoji emoji={f.emoji} size={28} grid={14} />
+            <PixelEmoji emoji={f.emoji} size={28} grid={14} className="shrink-0" />
             <span className="flex flex-col gap-1 min-w-0">
-              <span className="truncate">{f.name}</span>
+              <span className="break-words leading-snug">{f.name}</span>
               <span className="text-[8px] text-zinc-400">
                 {f.fainted ? "fainted" : f.slot === activeSlot ? "active" : `${f.currentHp}/${f.maxHp} HP`}
               </span>
@@ -172,25 +172,35 @@ export function ActionPanel({
             </span>
           )}
         </Prompt>
-        <div className="grid grid-cols-[1fr_1fr_auto] gap-2 sm:grid-cols-[repeat(3,1fr)_auto_auto]">
+        {/* Phones: two equal columns, the dice and Switch sharing the fourth
+            cell, so no move name is squeezed into a sliver. Wider screens
+            lay all five out in one row (`sm:contents` dissolves the pair). */}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(3,1fr)_auto_auto]">
           {presets.map((preset) => (
             <button key={preset} type="button" disabled={isBusy} onClick={() => submitText(preset)} className={button}>
               {preset}
             </button>
           ))}
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => setPresetRoll((n) => n + 1)}
-            title="Roll three different moves"
-            aria-label="Roll three different moves"
-            className={`${button} px-3 text-base leading-none`}
-          >
-            🎲
-          </button>
-          <button type="button" disabled={isBusy} onClick={() => setSwitching(true)} className={`${button} text-zinc-400`}>
-            Switch
-          </button>
+          <div className="flex gap-2 sm:contents">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setPresetRoll((n) => n + 1)}
+              title="Roll three different moves"
+              aria-label="Roll three different moves"
+              className={`${button} px-3 text-base leading-none`}
+            >
+              🎲
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setSwitching(true)}
+              className={`${button} flex-1 text-zinc-400 sm:flex-none`}
+            >
+              Switch
+            </button>
+          </div>
         </div>
         <form
           onSubmit={(e) => {
@@ -215,5 +225,5 @@ export function ActionPanel({
     );
   }
 
-  return <div className="pixel-panel p-4">{body}</div>;
+  return <div className="pixel-panel p-3 sm:p-4">{body}</div>;
 }

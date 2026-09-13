@@ -13,6 +13,7 @@ export type {
   MoveCapabilityResult,
   MoveTraits,
   StatusTraits,
+  StatusPersistence,
   StatusValence,
   TurnResolutionContext,
   TurnResolutionResult,

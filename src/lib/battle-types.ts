@@ -23,7 +23,8 @@ export function otherSide(side: Side): Side {
 export type Controller = "human" | "ai";
 export type BattleMode = "ai" | "pvp";
 
-// waiting_for_opponent: a pvp battle whose second player has not joined yet.
+// waiting_for_opponent: a pvp battle that has not started — a seat is still
+// empty or a seated player is still drafting.
 export type BattleStatus = "waiting_for_opponent" | "in_progress" | "team_a_won" | "team_b_won" | "draw";
 
 export type BattleAction = { type: "move"; text: string } | { type: "switch"; toSlot: number };
@@ -40,6 +41,8 @@ export class BattleEngineError extends Error {
       | "not_your_side"
       | "resolving"
       | "already_joined"
+      | "battle_started"
+      | "team_already_set"
       | "invalid_team"
   ) {
     super(code);
@@ -91,7 +94,21 @@ export type TurnEvent = {
   target: Side | null;
   activeHp: Record<Side, number>;
   activeSlot: Record<Side, number>;
+  // Both active fighters' condition lists as they stood right after this
+  // beat, present only on beats that changed them (a condition landing,
+  // being cured, shaken off, or expiring). The client applies the latest one
+  // it has seen to the fighters in `activeSlot`, so a badge appears on the
+  // beat that inflicted it rather than when the whole turn settles.
+  statuses?: Record<Side, ActiveStatus[]>;
+  // The field as it stood right after this beat, present only on beats that
+  // changed it (a move setting or clearing it, or it running out), so the
+  // weather on screen changes when the move lands rather than when the turn
+  // settles. Null means the field is clear.
+  environment?: ActiveEnvironment | null;
 };
+
+// What a beat can carry beyond its text and the HP/slot snapshot.
+export type TurnEventExtra = Pick<TurnEvent, "statuses" | "environment">;
 
 // Accumulates beats while a turn resolves, capturing the live HP and slot at
 // the moment each one lands.
@@ -105,7 +122,7 @@ export class EventRecorder {
     this.slot = { ...slot };
   }
 
-  record(kind: TurnEventKind, text: string, side: Side | null, target: Side | null = side) {
+  record(kind: TurnEventKind, text: string, side: Side | null, target: Side | null = side, extra: TurnEventExtra = {}) {
     this.events.push({
       kind,
       text,
@@ -113,6 +130,8 @@ export class EventRecorder {
       target,
       activeHp: { ...this.hp },
       activeSlot: { ...this.slot },
+      ...(extra.statuses ? { statuses: extra.statuses } : {}),
+      ...(extra.environment !== undefined ? { environment: extra.environment } : {}),
     });
   }
 }
@@ -165,6 +184,10 @@ export type BattleStateView = {
   // Which side the caller controls, from the token it presented; null for a
   // spectator.
   you: Side | null;
+  // Whether each seat is taken: A always is, B once someone has opened the
+  // link (or the AI holds it). A seat can be taken before its team is drafted;
+  // `sideX.fighters` is empty until then.
+  joined: Record<Side, boolean>;
   // Whether each side has chosen its action for the coming turn. Never what
   // it chose.
   pending: Record<Side, boolean>;
@@ -173,6 +196,9 @@ export type BattleStateView = {
   log: LogEntryView[];
   // Every resolution so far, oldest first: what the battle log renders.
   history: EventBatch[];
+  // Beat indexes this caller has already commented on, keyed by batch id, so
+  // the log can mark them. Empty for a spectator, who cannot be identified.
+  commented: Record<number, number[]>;
   latestBatchId: number;
   // Batches newer than the cursor the caller passed (all of them if none).
   batches: EventBatch[];

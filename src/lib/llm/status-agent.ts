@@ -8,11 +8,17 @@ import { isDev } from "../utils";
 const MAX_TOKENS = 256;
 
 const BASE_PROPERTIES = {
+  persistence: {
+    type: "string" as const,
+    enum: ["timed", "lingering"],
+    description:
+      "'timed' runs the duration the referee gives it and then wears off; 'lingering' has no timer and stays until cured, broken by its clear roll, or the carrier leaves the field",
+  },
   clearChance: {
     type: "integer" as const,
     minimum: 0,
     maximum: 100,
-    description: "Per-turn chance the condition ends on its own — volatility, not brevity",
+    description: "For a lingering condition: per-turn chance it ends on its own. Always 0 for a timed one.",
   },
   valence: {
     type: "string" as const,
@@ -38,13 +44,13 @@ const BASE_PROPERTIES = {
 // output tokens nobody reads.
 const TOOL: Anthropic.Tool = {
   name: "set_status_traits",
-  description: "Set the intrinsic volatility, valence, and mechanical effects of this condition, independent of who has it",
+  description: "Set the intrinsic persistence, volatility, valence, and mechanical effects of this condition, independent of who has it",
   input_schema: {
     type: "object",
     properties: isDev
       ? { ...BASE_PROPERTIES, reasoning: { type: "string", description: "One-sentence rationale" } }
       : BASE_PROPERTIES,
-    required: ["clearChance", "valence", "effects"],
+    required: ["persistence", "clearChance", "valence", "effects"],
   },
 };
 
@@ -62,10 +68,14 @@ export async function judgeStatusTraits(
   if (!result.ok) return result;
 
   const input = result.data;
+  const persistence = input.persistence === "lingering" ? "lingering" : "timed";
   return {
     ok: true,
     data: {
-      clearChance: clampInt(input.clearChance, 0, 100, 0),
+      persistence,
+      // A timer and a clear roll are two ways to say "short"; a condition
+      // gets exactly one of them.
+      clearChance: persistence === "lingering" ? clampInt(input.clearChance, 0, 100, 0) : 0,
       valence: input.valence === "boon" ? "boon" : "bane",
       effects: sanitizeStatusEffects(input.effects),
       reasoning: optionalString(input.reasoning),

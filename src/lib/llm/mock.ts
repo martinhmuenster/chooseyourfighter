@@ -52,7 +52,21 @@ function mockEffects(statusName: string): StatusEffectSpec[] {
   if (/exposed|soaked/.test(statusName)) effects.push({ kind: "defense_modifier", magnitude: -20 });
   if (/slow/.test(statusName)) effects.push({ kind: "speed_modifier", magnitude: -40 });
   if (/quick|energi/.test(statusName)) effects.push({ kind: "speed_modifier", magnitude: 30 });
+  if (/immun|invulner|invincib/.test(statusName)) effects.push({ kind: "immunity", magnitude: 100 });
+  if (/evasive|phasing/.test(statusName)) effects.push({ kind: "immunity", magnitude: 40 });
+  if (/stink|smelly|silly/.test(statusName)) effects.push({ kind: "goofiness_modifier", magnitude: 15 });
+  if (/deadpan|solemn|serious/.test(statusName)) effects.push({ kind: "goofiness_modifier", magnitude: -20 });
+  if (/keen|precise|locked on/.test(statusName)) effects.push({ kind: "crit_modifier", magnitude: 25 });
+  if (/shaking|unsteady/.test(statusName)) effects.push({ kind: "crit_modifier", magnitude: -20 });
   return effects;
+}
+
+// The classic afflictions and the over-time conditions linger; everything
+// else runs a timer, matching what the status prompt teaches.
+function mockPersistence(statusName: string): "timed" | "lingering" {
+  return /burn|poison|seed|bleed|curse|asleep|frozen|paraly|confus|regen|bless|linger/.test(statusName)
+    ? "lingering"
+    : "timed";
 }
 
 function mockValence(statusName: string, effects: StatusEffectSpec[]): "boon" | "bane" {
@@ -60,6 +74,9 @@ function mockValence(statusName: string, effects: StatusEffectSpec[]): "boon" | 
     const helpful = effects.every(
       (e) =>
         e.kind === "heal_over_time" ||
+        e.kind === "immunity" ||
+        (e.kind === "goofiness_modifier" && e.magnitude < 0) ||
+        (e.kind === "crit_modifier" && e.magnitude > 0) ||
         ((e.kind === "attack_modifier" || e.kind === "defense_modifier" || e.kind === "speed_modifier") &&
           e.magnitude > 0)
     );
@@ -105,10 +122,12 @@ export class MockLLM implements LLMProvider {
 
   async judgeStatusTraits(statusName: string): Promise<LlmResult<StatusTraits>> {
     const effects = mockEffects(statusName);
+    const persistence = mockPersistence(statusName);
     return {
       ok: true,
       data: {
-        clearChance: hashString(`${statusName}:clear`) % 101,
+        persistence,
+        clearChance: persistence === "lingering" ? hashString(`${statusName}:clear`) % 101 : 0,
         valence: mockValence(statusName, effects),
         effects,
       },

@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Press_Start_2P } from "next/font/google";
 import "./globals.css";
 
@@ -18,6 +18,14 @@ const pixel = Press_Start_2P({
 export const metadata: Metadata = {
   title: "Choose Your Fighter",
   description: "Draft a team of AI-judged fighters and battle it out",
+};
+
+// Stated explicitly rather than relying on the framework default: the arena is
+// laid out for the device width and must never need a pinch to fit.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({

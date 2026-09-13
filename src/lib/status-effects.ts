@@ -16,6 +16,9 @@ export const STATUS_EFFECT_KINDS = [
   "attack_modifier",
   "defense_modifier",
   "speed_modifier",
+  "immunity",
+  "goofiness_modifier",
+  "crit_modifier",
 ] as const;
 
 export type StatusEffectKind = (typeof STATUS_EFFECT_KINDS)[number];
@@ -33,6 +36,7 @@ export type StatusEffectKindInfo = {
 };
 
 const signed = (n: number) => (n > 0 ? `+${n}%` : `${n}%`);
+const signedPoints = (n: number) => (n > 0 ? `+${n}` : `${n}`);
 
 export const STATUS_EFFECT_INFO: Record<StatusEffectKind, StatusEffectKindInfo> = {
   damage_over_time: {
@@ -70,6 +74,37 @@ export const STATUS_EFFECT_INFO: Record<StatusEffectKind, StatusEffectKindInfo> 
     min: -75,
     max: 75,
     describe: (m) => `speed ${signed(m)}`,
+  },
+  // A blocked attack does nothing to the carrier at all: no damage, and none
+  // of the conditions it would have inflicted. Only attacks that would have
+  // dealt damage are blocked; a pure status move still lands, and over-time
+  // ticks are not attacks.
+  immunity: {
+    unit: "percent chance that a damaging attack aimed at the carrier is blocked outright, conditions included",
+    min: 1,
+    max: 100,
+    describe: (m) => (m >= 100 ? "immune to damaging attacks" : `${m}% chance to block a damaging attack`),
+  },
+  // Goofiness is a property of the move, but a target can make the whole
+  // scene sillier: these points are added to the goofiness of every move
+  // used *against* the carrier before the goofy-mode curve is applied. So a
+  // positive value makes the carrier a funnier target that gets hit harder in
+  // goofy mode (a bane), a negative one drains the comedy from hits on it (a
+  // boon). Inert in a normal battle, like goofiness itself.
+  goofiness_modifier: {
+    unit: "signed goofiness points (the scale runs 0-127) added to every move used against the carrier, goofy mode only",
+    min: -60,
+    max: 60,
+    describe: (m) => `${signedPoints(m)} goofiness against it`,
+  },
+  // Critical-hit rate is a property of the move, but a fighter's state can
+  // sharpen or dull its aim: these points are added to the crit chance of
+  // every move the carrier uses.
+  crit_modifier: {
+    unit: "signed percentage points added to the critical-hit chance of the carrier's own moves",
+    min: -50,
+    max: 50,
+    describe: (m) => `crit chance ${signed(m)}`,
   },
 };
 
@@ -109,6 +144,13 @@ export type MechanicalSummary = {
   // Percent of max HP, already netted: positive heals, negative hurts.
   damagePerTurnPercent: number;
   healPerTurnPercent: number;
+  // Chance that a damaging attack on the carrier is blocked outright; the
+  // strongest protection counts, like the skip chance.
+  blockChance: number;
+  // Goofiness points added to any move used against the carrier.
+  targetGoofinessModifier: number;
+  // Percentage points added to the crit chance of the carrier's own moves.
+  critModifier: number;
 };
 
 export function summarizeEffects(effectLists: StatusEffectSpec[][]): MechanicalSummary {
@@ -119,6 +161,9 @@ export function summarizeEffects(effectLists: StatusEffectSpec[][]): MechanicalS
     skipChance: 0,
     damagePerTurnPercent: 0,
     healPerTurnPercent: 0,
+    blockChance: 0,
+    targetGoofinessModifier: 0,
+    critModifier: 0,
   };
   for (const effects of effectLists) {
     for (const { kind, magnitude } of effects) {
@@ -142,6 +187,15 @@ export function summarizeEffects(effectLists: StatusEffectSpec[][]): MechanicalS
           break;
         case "speed_modifier":
           summary.speedMultiplier *= Math.max(0, 1 + magnitude / 100);
+          break;
+        case "immunity":
+          summary.blockChance = Math.max(summary.blockChance, magnitude);
+          break;
+        case "goofiness_modifier":
+          summary.targetGoofinessModifier += magnitude;
+          break;
+        case "crit_modifier":
+          summary.critModifier += magnitude;
           break;
       }
     }

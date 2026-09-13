@@ -20,6 +20,8 @@ function animationFor(event: TurnEvent | null, side: Side, isPlayer: boolean): s
     case "heal":
     case "status_heal":
       return event.target === side ? "sprite-heal" : "";
+    case "blocked":
+      return event.target === side ? "sprite-block" : "";
     case "status_applied":
     case "skipped":
       return event.target === side ? "sprite-status" : "";
@@ -161,11 +163,14 @@ export function BattleField({
       <div className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(0deg,rgba(0,0,0,0.12)_0px,rgba(0,0,0,0.12)_2px,transparent_2px,transparent_4px)]" />
 
       {/* Opponent: top-left status box, top-right sprite. */}
-      <div className="absolute left-3 top-3 flex flex-col gap-2 sm:left-5 sm:top-5">
-        <TeamDots fighters={theirs.fighters} activeSlot={theirs.activeSlot} align="left" />
+      <div className="absolute left-2 top-2 flex flex-col gap-2 sm:left-5 sm:top-5">
+        {/* On phones the bench row lives above the field (see BattleView). */}
+        <div className="hidden sm:block">
+          <TeamDots fighters={theirs.fighters} activeSlot={theirs.activeSlot} align="left" />
+        </div>
         {theirActive && <HpBox fighter={theirActive} align="left" />}
       </div>
-      <div className="absolute right-[12%] top-[14%] flex flex-col items-center sm:right-[16%]">
+      <div className="absolute right-[8%] top-[12%] flex flex-col items-center sm:right-[16%] sm:top-[14%]">
         <Platform className="top-[52px] sm:top-[84px]" colour={look.platform} />
         {theirActive && (
           <div
@@ -179,7 +184,7 @@ export function BattleField({
       </div>
 
       {/* Player: bottom-left sprite (mirrored to face right), bottom-right status box. */}
-      <div className="absolute bottom-[10%] left-[10%] flex flex-col items-center sm:left-[14%]">
+      <div className="absolute bottom-[8%] left-[6%] flex flex-col items-center sm:bottom-[10%] sm:left-[14%]">
         <Platform className="top-[70px] sm:top-[112px]" colour={look.platform} />
         {myActive && (
           <div key={`${myActive.fighterId}-${myAnim ? beatSerial : "idle"}`} className={spriteClass(myAnim, myActive.fainted)}>
@@ -188,21 +193,25 @@ export function BattleField({
           </div>
         )}
       </div>
-      <div className="absolute bottom-3 right-3 flex flex-col items-end gap-2 sm:bottom-5 sm:right-5">
-        <TeamDots fighters={mine.fighters} activeSlot={mine.activeSlot} align="right" />
+      <div className="absolute bottom-2 right-2 flex flex-col items-end gap-2 sm:bottom-5 sm:right-5">
+        <div className="hidden sm:block">
+          <TeamDots fighters={mine.fighters} activeSlot={mine.activeSlot} align="right" />
+        </div>
         {myActive && <HpBox fighter={myActive} align="right" />}
       </div>
 
-      {/* The field condition, front and centre so both players see it. */}
+      {/* The field condition, front and centre so both players see it. On a
+          phone the centre is where the opponent's box ends, so it tucks into
+          the top-right corner above the opponent's sprite instead. */}
       {state.environment && (
-        <div className="absolute left-1/2 top-3 -translate-x-1/2 border-2 border-sky-300/80 bg-sky-950/80 px-2 py-1 font-pixel text-[9px] text-sky-100">
+        <div className="absolute right-2 top-1 border-2 sm:left-1/2 sm:right-auto sm:top-3 sm:-translate-x-1/2 border-sky-300/80 bg-sky-950/80 px-2 py-1 font-pixel text-[9px] text-sky-100">
           {state.environment.name} · {state.environment.turnsRemaining}
         </div>
       )}
 
-      {/* Trainer names, small, in the corners. */}
-      <span className="absolute left-3 bottom-2 font-pixel text-[9px] text-zinc-100/80 drop-shadow">{state.names[mySide]}</span>
-      <span className="absolute right-3 top-2 font-pixel text-[9px] text-zinc-100/80 drop-shadow">{state.names[theirSide]}</span>
+      {/* Trainer names, small, in the corners; on phones they sit in the bench row instead. */}
+      <span className="absolute left-3 bottom-2 hidden font-pixel text-[9px] text-zinc-100/80 drop-shadow sm:block">{state.names[mySide]}</span>
+      <span className="absolute right-3 top-2 hidden font-pixel text-[9px] text-zinc-100/80 drop-shadow sm:block">{state.names[theirSide]}</span>
     </div>
   );
 }

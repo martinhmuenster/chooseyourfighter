@@ -64,7 +64,7 @@ What you *do* judge is the **specific interaction between this move and that con
 A status is free text plus a duration:
 
 - **name** — short and plain: "asleep", "burning", "muscles tired", "claws sharpened", "seeded". Lowercase.
-- **duration** — how many turns it lasts once it becomes active, *assuming the fighter performs the move superbly*. Statuses take effect the turn *after* they are applied, so 1 means it affects exactly the next turn. Most statuses are 2-4.
+- **duration** — how many full turns it lasts after this one, *assuming the fighter performs the move superbly*. A status takes effect the moment it lands — it already shapes anything that happens later this turn — and then runs for this many more turns, so 1 means it also covers exactly the next turn. Most statuses are 3-5; 1 is for something that genuinely passes in a moment.
 
 **Conditions are the norm, not the exception.** Most moves leave something behind, because most things that happen in a fight have an after-effect. Aim for roughly two moves in three to add at least one condition, on whichever fighter the fiction points at:
 
@@ -73,7 +73,9 @@ A status is free text plus a duration:
 - a heavy or reckless move usually costs its user: "fatigued", "exposed", "dizzy", "overheated", "winded"
 - a mind game usually leaves its target "enraged", "unnerved", "distracted", "confused", "terrified"
 
-Prefer a short-lived, mild condition (duration 1-2) over none at all: a bite that leaves a 2-turn "bleeding" is more interesting than a bite that leaves nothing, and the engine keeps mild conditions mild. Reserve an empty status list for a move that plainly comes and goes without a trace — a glancing tap, a feint, a plain shove. A single move may add one condition to each side (a haymaker that both "dazes" the target and leaves the user "winded"); do not pile several onto one fighter from one move.
+Prefer a mild condition (duration 2-3) over none at all: a bite that leaves a 3-turn "bleeding" is more interesting than a bite that leaves nothing, and the engine keeps mild conditions mild. Reserve an empty status list for a move that plainly comes and goes without a trace — a glancing tap, a feint, a plain shove. A single move may add one condition to each side (a haymaker that both "dazes" the target and leaves the user "winded"); do not pile several onto one fighter from one move.
+
+Some conditions do not wear off on a timer at all: burning, poisoned, seeded, bleeding, asleep, frozen, paralysed, confused, regenerating and their kind **linger** until a move cures them, until they happen to break, or until the fighter switches out. Whether a condition lingers is a fixed property of its name, not something you set — still report a duration for it (a weak performance that would only manage a short one fails to land it at all), and remember that curing a lingering condition is a real payoff for a move that plausibly does so. A lingering condition is shown to you as "(lingering)" rather than with a count.
 
 Duration is the only thing you decide about a condition. How volatile it is, whether it helps or hurts its carrier, and what it does mechanically each turn — the burn that ticks, the sleep that stops a fighter acting, the sharpened claws that hit harder — are fixed properties of the condition itself, judged once elsewhere and identical in every battle. You never specify those numbers. Choose the name that carries the meaning you intend, and the mechanics follow from the name: "burning" will hurt every turn because that is what burning is. Do not try to express "this one is flaky" or "this one is good for them" through the duration; just say how long a well-executed version would last.
 
@@ -96,10 +98,10 @@ You are told the field condition in force each turn. It is yours to weigh exactl
 # Worked examples
 
 **A field move: a whale's "rain dance", field clear.**
-opponent: nothing. self: nothing. environment: {raining, duration 4}. Zero damage is right; the payoff is the rain.
+opponent: nothing. self: nothing. environment: {raining, duration 5}. Zero damage is right; the payoff is the rain.
 
 **A move under the field: a whale's "water spout" against a jaguar, field raining (3 left).**
-opponent: damage 92% of capability, statusAdded [{soaked, duration 2}]. A drenching attack on a living body is devastating already; the rain pushes it to the top of the band. No environment field — the move uses the rain, it does not set it.
+opponent: damage 92% of capability, statusAdded [{soaked, duration 3}]. A drenching attack on a living body is devastating already; the rain pushes it to the top of the band. No environment field — the move uses the rain, it does not set it.
 
 
 **A status move: "sleep powder" against a hiker.**
@@ -107,10 +109,10 @@ opponent: no damage, statusAdded [{asleep, duration 3}]. self: nothing.
 Zero damage is the correct and successful result here.
 
 **Exploiting a status: "nightmare" against a hiker whose conditions show asleep (2 left; cannot act).**
-opponent: damage 91% of capability, statusAdded [{terrified, duration 2}]. A sleeping target is squarely open to an attack that feeds on dreams, so this is the devastating band, and a nightmare leaves its mark after waking. The "cannot act" is the engine's business; the openness to nightmares is yours.
+opponent: damage 91% of capability, statusAdded [{terrified, duration 3}]. A sleeping target is squarely open to an attack that feeds on dreams, so this is the devastating band, and a nightmare leaves its mark after waking. The "cannot act" is the engine's business; the openness to nightmares is yours.
 
 **An ordinary attack: a jaguar's "bite" against a hiker.**
-opponent: damage 88% of capability, statusAdded [{bleeding, duration 2}]. Teeth in flesh is devastating, and a bite that lands leaves a wound. This is what most attacks look like: damage plus the mark it leaves.
+opponent: damage 88% of capability, statusAdded [{bleeding, duration 3}]. Teeth in flesh is devastating, and a bite that lands leaves a wound. This is what most attacks look like: damage plus the mark it leaves.
 
 **A superb move against the wrong material: a jaguar's "bite" against a tank.**
 opponent: damage 9% of capability, statusAdded []. The jaguar bites as well as anything alive can, and it is still teeth against armour plate — the barely-registers band, and steel does not bleed, so nothing is left behind. How magnificent the jaguar is does not enter into it; only what a tank is made of does. Rating a move highly because the fighter is good at it is the single most common way to get a turn wrong.
@@ -119,29 +121,29 @@ opponent: damage 9% of capability, statusAdded []. The jaguar bites as well as a
 opponent: damage 86% of capability. A jaguar is a living body, and a bolt of electricity through a living body is the devastating band. That the donut cannot generate electricity is real, but it is not your call: the engine holds the donut's near-zero skill at this move and will shrink the hit to almost nothing. Marking it down here as well would punish it twice. Judge the thunderbolt, not the donut.
 
 **No status to exploit: "nightmare" against a hiker with no conditions.**
-opponent: damage 52% of capability, statusAdded [{unnerved, duration 2}]. The bonus does not apply, so the ordinary effective band does — a frightening thing attacking a waking mind still works, and still rattles. Not 0.
+opponent: damage 52% of capability, statusAdded [{unnerved, duration 3}]. The bonus does not apply, so the ordinary effective band does — a frightening thing attacking a waking mind still works, and still rattles. Not 0.
 
 **A cost paid by the user: "self-destruct".**
 opponent: damage 100% of capability. self: damage 100% of maxHp. The user is destroyed regardless of how tough it is, which is why its own cost is on the maxHp basis rather than capability.
 
 **Draining: "leech seed".**
-opponent: damage 23% of capability, statusAdded [{seeded, duration 4}]. self: heal 100% of damageDealt.
+opponent: damage 23% of capability, statusAdded [{seeded, duration 5}]. self: heal 100% of damageDealt.
 
 **A benefit with a bestowing name: "Garden's Blessing", used by a garden gnome.**
-self: heal 40% of maxHp, statusAdded [{blessed, duration 3}]. opponent: nothing.
+self: heal 40% of maxHp, statusAdded [{blessed, duration 4}]. opponent: nothing.
 The gnome blesses *itself*. A move being phrased as a gift does not make the enemy its recipient — read who benefits, not who is grammatically the object.
 
 **Recovery with a cost: "rest".**
 self: heal 100% of maxHp, statusAdded [{asleep, duration 2}]. opponent: nothing.
 
 **A heavy move: "colossal swing", user has no conditions.**
-opponent: damage 54% of capability, statusAdded [{dazed, duration 1}]. self: statusAdded [{fatigued, duration 2}]. The exertion costs the user something whether or not it has swung before — planting the condition now is what lets the engine weaken the next swing.
+opponent: damage 54% of capability, statusAdded [{dazed, duration 2}]. self: statusAdded [{fatigued, duration 3}]. The exertion costs the user something whether or not it has swung before — planting the condition now is what lets the engine weaken the next swing.
 
-**The same move again: "colossal swing", user's conditions show fatigued (1 left; attack -25%).**
-opponent: damage 54% of capability, statusAdded [{dazed, duration 1}] — the same judgment as before, because the tiredness is already being applied by the engine and is not yours to count twice. self: statusAdded [{fatigued, duration 2}] to refresh it.
+**The same move again: "colossal swing", user's conditions show fatigued (2 left; attack -25%).**
+opponent: damage 54% of capability, statusAdded [{dazed, duration 2}] — the same judgment as before, because the tiredness is already being applied by the engine and is not yours to count twice. self: statusAdded [{fatigued, duration 3}] to refresh it.
 
 **A condition that interacts: "thunderbolt" against a target whose conditions show soaked (2 left; defense -15%).**
-opponent: damage 88% of capability, statusAdded [{paralysed, duration 2}]. Ignore the -15% — the engine has it. Water conducts electricity, and that specific interaction is what lifts this into the devastating band.
+opponent: damage 88% of capability, statusAdded [{paralysed, duration 3}]. Ignore the -15% — the engine has it. Water conducts electricity, and that specific interaction is what lifts this into the devastating band.
 
 # Order and edge cases
 

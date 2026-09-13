@@ -15,7 +15,6 @@ import type {
 import { BATTLE_RESOLUTION_MODEL, BATTLE_RESOLUTION_SYSTEM_PROMPT } from "./battle-config";
 import { callTool, clampInt, optionalString } from "./tool-call";
 import { describeEffects } from "../status-effects";
-import { isDev } from "../utils";
 
 const MAX_TOKENS = 700;
 
@@ -47,7 +46,7 @@ const STATUS_SCHEMA = {
       minimum: 1,
       maximum: 10,
       description:
-        "Turns it lasts once active, assuming the move is performed superbly. It becomes active next turn.",
+        "Full turns it lasts after this one, assuming the move is performed superbly. It takes effect at once. For a condition that lingers by nature (burning, asleep) the number only decides whether a weak performance lands it at all.",
     },
   },
   required: ["name", "duration"],
@@ -91,9 +90,10 @@ function sidePayloadSchema(who: string, allowHeal: boolean) {
 
 // `reasoning` is listed last on purpose: tool input JSON is generated in
 // property order, so a trailing field is written after the numbers and cannot
-// steer them. That keeps dev and production judgment identical while still
-// leaving a diagnostic trail — a turn's exact state never recurs, so a bad
-// call cannot be reproduced after the fact without one.
+// steer them. It is asked for in production as well as dev (since 2026-09-13,
+// when player feedback on a beat became a thing to read): a turn's exact state
+// never recurs, so a bad call cannot be reproduced after the fact without one,
+// and it costs a few dozen output tokens a turn.
 const ENVIRONMENT_SCHEMA = {
   type: "object" as const,
   description:
@@ -121,12 +121,10 @@ function outcomeSchema(label: string) {
     self: sidePayloadSchema(`side ${label}'s own fighter`, true),
     environment: ENVIRONMENT_SCHEMA,
   };
-  if (isDev) {
-    properties.reasoning = {
-      type: "string",
-      description: "One short sentence on why these numbers, written after them",
-    };
-  }
+  properties.reasoning = {
+    type: "string",
+    description: "One short sentence on why these numbers, written after them",
+  };
   return { type: "object" as const, properties, required: ["opponent", "self"], additionalProperties: false };
 }
 
@@ -138,11 +136,11 @@ export const RESOLVE_TURN_TOOL: Anthropic.Tool = {
     properties: {
       sideA: {
         ...outcomeSchema("A"),
-        description: "Outcome of side A's move. Omit entirely if side A had no action.",
+        description: "Outcome of side A's move. Required whenever side A uses a move; omit only if side A had no action.",
       },
       sideB: {
         ...outcomeSchema("B"),
-        description: "Outcome of side B's move. Omit entirely if side B had no action.",
+        description: "Outcome of side B's move. Required whenever side B uses a move; omit only if side B had no action.",
       },
     },
     required: [],
@@ -161,7 +159,7 @@ function describeSide(label: "A" | "B", side: TurnResolutionSide): string {
   const conditions = f.statuses.length
     ? f.statuses
         .map((s) => {
-          const left = `${s.turnsRemaining} left`;
+          const left = s.turnsRemaining === null ? "lingering" : `${s.turnsRemaining} left`;
           const fx = describeEffects(s.effects);
           return `${s.name} (${fx ? `${left}; ${fx}` : left})`;
         })
@@ -212,7 +210,7 @@ function parseStatuses(raw: unknown): StatusEffect[] {
     const name = normalizeStatusName(input.name);
     if (!name) continue;
     if (out.some((s) => s.name === name)) continue;
-    out.push({ name, duration: clampInt(input.duration, 1, 10, 2) });
+    out.push({ name, duration: clampInt(input.duration, 1, 10, 3) });
   }
   return out.slice(0, 4);
 }

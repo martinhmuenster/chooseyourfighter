@@ -4,7 +4,8 @@
 import type { Battle } from "@prisma/client";
 import { prisma } from "./db";
 import { getPresetMoves } from "./move-service";
-import { toEffectSpecs } from "./battle-status";
+import { toActiveStatus } from "./battle-status";
+import { listOwnFeedback } from "./battle-feedback";
 import { applySwitch, assertValidSwitchTarget, resolveTurn, type TurnActions } from "./battle-turn";
 import {
   BattleEngineError,
@@ -82,9 +83,11 @@ async function createTeam(
 }
 
 export type CreateBattleOptions = {
-  teamA: number[];
+  // Required for an AI battle. Optional for a pvp battle: the creator can
+  // claim its seat and get a share link first, then draft in the lobby.
+  teamA?: number[];
   // Required for an AI battle (the caller drafts the AI's team); absent for a
-  // pvp battle, whose second team arrives with joinBattle.
+  // pvp battle, whose second team arrives with submitTeam.
   teamB?: number[];
   mode: BattleMode;
   goofyMode?: boolean;
@@ -94,10 +97,12 @@ export type CreateBattleOptions = {
 export type CreatedBattle = { battle: Battle; token: string };
 
 export async function createBattle(options: CreateBattleOptions): Promise<CreatedBattle> {
-  assertTeam(options.teamA);
   if (options.mode === "ai") {
-    if (!options.teamB) throw new BattleEngineError("invalid_team");
+    if (!options.teamA || !options.teamB) throw new BattleEngineError("invalid_team");
+    assertTeam(options.teamA);
     assertTeam(options.teamB);
+  } else if (options.teamA) {
+    assertTeam(options.teamA);
   }
   const token = generateToken();
 
@@ -113,31 +118,62 @@ export async function createBattle(options: CreateBattleOptions): Promise<Create
         arena: randomArena(),
       },
     });
-    await createTeam(tx, created.id, "A", options.teamA);
+    if (options.teamA) await createTeam(tx, created.id, "A", options.teamA);
     if (options.teamB) await createTeam(tx, created.id, "B", options.teamB);
     return created;
   });
   return { battle, token };
 }
 
-// The second player of a pvp battle brings its team. Atomic: two people
-// opening the same link at once cannot both become side B.
-export async function joinBattle(battleId: string, teamB: number[], nameB?: string): Promise<CreatedBattle> {
-  assertTeam(teamB);
+// The second player of a pvp battle takes side B. Atomic: two people opening
+// the same link at once cannot both become side B. The team can come along
+// now or be drafted in the lobby afterwards; the battle starts once both
+// sides have one.
+export async function joinBattle(
+  battleId: string,
+  options: { teamB?: number[]; nameB?: string } = {}
+): Promise<CreatedBattle> {
+  if (options.teamB) assertTeam(options.teamB);
   const token = generateToken();
 
   const battle = await prisma.$transaction(async (tx) => {
     const existing = await tx.battle.findUnique({ where: { id: battleId } });
     if (!existing) throw new BattleEngineError("not_found");
     const claimed = await tx.battle.updateMany({
-      where: { id: battleId, status: "waiting_for_opponent" },
-      data: { status: "in_progress", tokenB: token, nameB: cleanName(nameB) ?? "Player 2" },
+      where: { id: battleId, status: "waiting_for_opponent", tokenB: null, controllerB: "human" },
+      data: { tokenB: token, nameB: cleanName(options.nameB) ?? "Player 2" },
     });
     if (claimed.count === 0) throw new BattleEngineError("already_joined");
-    await createTeam(tx, battleId, "B", teamB);
-    return { ...existing, status: "in_progress", tokenB: token };
+    if (options.teamB) await createTeam(tx, battleId, "B", options.teamB);
+    await startIfReady(tx, battleId);
+    return { ...existing, tokenB: token };
   });
   return { battle, token };
+}
+
+// A seated player's team, drafted in the lobby. Each side sets its team once;
+// the battle starts the moment both are in.
+export async function submitTeam(battleId: string, side: Side, fighterIds: number[]): Promise<void> {
+  assertTeam(fighterIds);
+  await prisma.$transaction(async (tx) => {
+    const battle = await tx.battle.findUnique({ where: { id: battleId } });
+    if (!battle) throw new BattleEngineError("not_found");
+    if (battle.status !== "waiting_for_opponent") throw new BattleEngineError("battle_started");
+    const existing = await tx.battleFighter.count({ where: { battleId, side } });
+    if (existing > 0) throw new BattleEngineError("team_already_set");
+    await createTeam(tx, battleId, side, fighterIds);
+    await startIfReady(tx, battleId);
+  });
+}
+
+async function startIfReady(tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], battleId: string) {
+  const seated = await tx.battle.findUnique({ where: { id: battleId }, select: { tokenB: true } });
+  if (!seated?.tokenB) return;
+  const counts = await tx.battleFighter.groupBy({ by: ["side"], where: { battleId }, _count: { _all: true } });
+  const has = (side: Side) => counts.some((row) => row.side === side && row._count._all === TEAM_SIZE);
+  if (has("A") && has("B")) {
+    await tx.battle.update({ where: { id: battleId }, data: { status: "in_progress" } });
+  }
 }
 
 function cleanName(raw: string | undefined): string | undefined {
@@ -166,11 +202,7 @@ function toFighterSlotView(bf: BattleFighterWithFighter): FighterSlotView {
     statuses: bf.statuses
       .slice()
       .sort((a, b) => a.id - b.id)
-      .map((s) => ({
-        name: s.status.name,
-        turnsRemaining: s.turnsRemaining,
-        effects: toEffectSpecs(s.status.effects),
-      })),
+      .map(toActiveStatus),
   };
 }
 
@@ -191,6 +223,7 @@ export type StateOptions = { token?: string | null; afterBatchId?: number };
 
 export async function getBattleState(battleId: string, options: StateOptions = {}): Promise<BattleStateView> {
   const battle = await loadBattle(battleId);
+  const you = sideForToken(battle, options.token);
   const [log, batchRows] = await Promise.all([
     prisma.battleLogEntry.findMany({
       where: { battleId },
@@ -219,7 +252,8 @@ export async function getBattleState(battleId: string, options: StateOptions = {
     winner: status === "team_a_won" ? "A" : status === "team_b_won" ? "B" : null,
     names: { A: battle.nameA, B: battle.nameB },
     controllers: { A: controllerOf(battle, "A"), B: controllerOf(battle, "B") },
-    you: sideForToken(battle, options.token),
+    you,
+    joined: { A: true, B: battle.tokenB != null || controllerOf(battle, "B") === "ai" },
     pending: { A: battle.pendingActionA != null, B: battle.pendingActionB != null },
     sideA: toSideView(battle, "A"),
     sideB: toSideView(battle, "B"),
@@ -234,6 +268,7 @@ export async function getBattleState(battleId: string, options: StateOptions = {
       narrative: entry.narrative,
     })),
     history,
+    commented: await listOwnFeedback(battleId, you),
     latestBatchId: history[history.length - 1]?.id ?? 0,
     batches: after === undefined ? history : history.filter((b) => b.id > after),
   };
@@ -392,6 +427,8 @@ export async function submitTurnAction(
 // Dev/test teardown. Everything hangs off the battle row.
 export async function deleteBattle(battleId: string): Promise<void> {
   await prisma.$transaction([
+    prisma.battleFeedback.deleteMany({ where: { battleId } }),
+    prisma.battleTurnContext.deleteMany({ where: { battleId } }),
     prisma.battleLogEntry.deleteMany({ where: { battleId } }),
     prisma.battleEventBatch.deleteMany({ where: { battleId } }),
     prisma.battleFighterStatus.deleteMany({ where: { battleFighter: { battleId } } }),

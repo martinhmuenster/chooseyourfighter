@@ -25,6 +25,40 @@ const ALPHA_CUTOFF = 96;
 
 const cache = new Map<string, string>();
 
+const EMOJI_FONTS = `"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif`;
+// How much of the canvas the glyph may fill. Emoji ink boxes vary a lot —
+// a wide one like a black hole or a whale overruns a fixed font size — so
+// the glyph is measured and scaled to fit rather than drawn at a guess.
+const FILL = 0.92;
+
+function drawFitted(ctx: CanvasRenderingContext2D, emoji: string, grid: number) {
+  const font = (px: number) => `${px}px ${EMOJI_FONTS}`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.font = font(grid);
+  const probe = ctx.measureText(emoji);
+  const w = probe.actualBoundingBoxLeft + probe.actualBoundingBoxRight;
+  const h = probe.actualBoundingBoxAscent + probe.actualBoundingBoxDescent;
+  if (!(w > 0) || !(h > 0)) {
+    // No ink metrics from this browser: fall back to the old fixed size.
+    ctx.font = font(Math.floor(grid * 0.84));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(emoji, grid / 2, grid / 2 + grid * 0.05);
+    return;
+  }
+  const scale = Math.min((grid * FILL) / w, (grid * FILL) / h);
+  ctx.font = font(Math.max(1, Math.floor(grid * scale)));
+  const m = ctx.measureText(emoji);
+  const width = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
+  const height = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+  // Centre the ink box, not the em box, so the sprite sits in the middle of
+  // its tile whatever the glyph's own padding is.
+  const x = (grid - width) / 2 + m.actualBoundingBoxLeft;
+  const y = (grid - height) / 2 + m.actualBoundingBoxAscent;
+  ctx.fillText(emoji, x, y);
+}
+
 function renderPixelEmoji(emoji: string, grid: number): string | null {
   const key = `${emoji}@${grid}`;
   const cached = cache.get(key);
@@ -37,10 +71,7 @@ function renderPixelEmoji(emoji: string, grid: number): string | null {
   if (!ctx) return null;
 
   ctx.clearRect(0, 0, grid, grid);
-  ctx.font = `${Math.floor(grid * 0.84)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(emoji, grid / 2, grid / 2 + grid * 0.05);
+  drawFitted(ctx, emoji, grid);
 
   const image = ctx.getImageData(0, 0, grid, grid);
   const data = image.data;

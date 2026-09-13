@@ -1,7 +1,7 @@
 import type { Status, StatusEffect as StatusEffectRow } from "@prisma/client";
 import { prisma } from "./db";
 import { getLLMProvider } from "./llm";
-import type { ActiveStatus, StatusEffect, StatusValence } from "./llm";
+import type { ActiveStatus, StatusEffect, StatusPersistence, StatusValence } from "./llm";
 import { summarizeEffects, type MechanicalSummary, type StatusEffectSpec } from "./status-effects";
 import { isDev } from "./utils";
 
@@ -11,16 +11,29 @@ import { isDev } from "./utils";
 // for a *specific move* is still decided by the LLM each turn when it judges
 // effectiveness, which is what lets arbitrary conditions work with no registry.
 //
-// A condition's volatility, valence, and effects live on the shared Status
-// row rather than on each application. That means "asleep" behaves
-// identically in every battle, and reapplying it can no longer silently
-// rewrite how flaky it is.
+// A condition's persistence, volatility, valence, and effects live on the
+// shared Status row rather than on each application. That means "asleep"
+// behaves identically in every battle, and reapplying it can no longer
+// silently rewrite how flaky it is.
 //
-// Lifecycle of a status applied on turn N with duration D:
-//   turn N      applied, activeFromTurn = N + 1, not yet visible
-//   turn N+1    clearChance rolled; if it survives the LLM sees it and its
-//               effects apply; -1 at end
-//   ...         repeats until turnsRemaining hits 0 or a roll clears it
+// A condition ends in exactly one of two ways, never both. A TIMED one runs
+// the referee's duration and expires; it never rolls to end early. A
+// LINGERING one has no timer: it stays until a move cures it, until its
+// per-turn clear roll hits, or until its carrier switches out or faints.
+// Having both a timer and a clear roll on every condition meant a burn had
+// two overlapping ways to be short and no way to be a real affliction.
+//
+// Lifecycle of a TIMED status applied on turn N with duration D:
+//   turn N      applied and in effect at once: it modifies any move made
+//               after it landed this turn and ticks at the end of the turn.
+//               activeFromTurn = N + 1 marks that the count has not started,
+//               so it is not aged tonight — the landing turn is a bonus,
+//               not the first of the D
+//   turn N+1    the LLM sees it and its effects apply; -1 at end
+//   ...         repeats until turnsRemaining hits 0
+// A LINGERING one is the same but rolls clearChance at the start of each
+// turn from N+1 and is never decremented. Its turnsRemaining is meaningless
+// and shown to nobody.
 export type StatusChange = { applied: string[]; removed: string[] };
 
 export type StatusWithEffects = Status & { effects: StatusEffectRow[] };
@@ -46,11 +59,12 @@ export async function getOrCreateStatus(rawName: string): Promise<StatusWithEffe
 
   const traits = await getLLMProvider().judgeStatusTraits(name);
   // A traits failure must not block the turn: the schema defaults make the
-  // condition a non-volatile bane with no mechanical effects, which is the
-  // safe reading — the referee still interprets the name.
+  // condition a timed bane with no mechanical effects, which is the safe
+  // reading — the referee still interprets the name.
   const data = traits.ok
     ? {
-        clearChance: traits.data.clearChance,
+        persistence: traits.data.persistence,
+        clearChance: traits.data.persistence === "lingering" ? traits.data.clearChance : 0,
         valence: traits.data.valence,
         reasoning: traits.data.reasoning,
         effects: { create: traits.data.effects.map((e) => ({ kind: e.kind, magnitude: e.magnitude })) },
@@ -72,18 +86,23 @@ function isActive(activeFromTurn: number, turnNumber: number): boolean {
   return activeFromTurn <= turnNumber;
 }
 
-function toActiveStatus(row: { turnsRemaining: number; status: StatusWithEffects }): ActiveStatus {
+export function persistenceOf(status: { persistence: string }): StatusPersistence {
+  return status.persistence === "lingering" ? "lingering" : "timed";
+}
+
+export function toActiveStatus(row: { turnsRemaining: number; status: StatusWithEffects }): ActiveStatus {
   return {
     name: row.status.name,
-    turnsRemaining: row.turnsRemaining,
+    turnsRemaining: persistenceOf(row.status) === "lingering" ? null : row.turnsRemaining,
     effects: toEffectSpecs(row.status.effects),
   };
 }
 
-// Start of turn: roll each active condition's early-clear chance. Survivors are
-// what the LLM is shown. Consumes one rng() call per active, volatile status
-// and none for an unafflicted fighter, so an unafflicted battle draws exactly
-// the same rng sequence it did before statuses existed.
+// Start of turn: roll each active LINGERING condition's clear chance. A timed
+// condition never ends early. Survivors are what the LLM is shown. Consumes
+// one rng() call per active, volatile status and none for an unafflicted
+// fighter, so an unafflicted battle draws exactly the same rng sequence it
+// did before statuses existed.
 export type StatusTick = { survivors: ActiveStatus[]; cleared: string[] };
 
 export async function tickStatuses(
@@ -102,7 +121,7 @@ export async function tickStatuses(
   const clearedIds: number[] = [];
   for (const row of rows) {
     if (!isActive(row.activeFromTurn, turnNumber)) continue;
-    if (row.status.clearChance > 0 && rng() * 100 < row.status.clearChance) {
+    if (persistenceOf(row.status) === "lingering" && row.status.clearChance > 0 && rng() * 100 < row.status.clearChance) {
       clearedIds.push(row.id);
       cleared.push(row.status.name);
       continue;
@@ -116,10 +135,9 @@ export async function tickStatuses(
   return { survivors, cleared };
 }
 
-// Every condition on a fighter, active or not yet. The end-of-turn tick
-// filters this to the names that were in force at the start of the turn: a
-// condition refreshed this turn keeps ticking, a cured one is gone, and a
-// brand-new one waits for next turn.
+// Every condition on a fighter, whether or not its count has started. The
+// engine applies all of them: a condition is in effect from the moment it
+// lands, and activeFromTurn only says when it starts being aged.
 export async function loadStatuses(battleFighterId: number): Promise<ActiveStatus[]> {
   const rows = await prisma.battleFighterStatus.findMany({
     where: { battleFighterId },
@@ -145,7 +163,22 @@ export function mostIncapacitating(statuses: ActiveStatus[]): string | null {
   return best?.name ?? null;
 }
 
-// End of turn: age every active condition by one and drop the spent ones.
+// The condition to credit when an attack is blocked: the most protective one
+// the target carries.
+export function mostProtective(statuses: ActiveStatus[]): string | null {
+  let best: { name: string; chance: number } | null = null;
+  for (const s of statuses) {
+    for (const e of s.effects) {
+      if (e.kind === "immunity" && (!best || e.magnitude > best.chance)) best = { name: s.name, chance: e.magnitude };
+    }
+  }
+  return best?.name ?? null;
+}
+
+// End of turn: age every counting TIMED condition by one and drop the spent
+// ones. A lingering condition has no count to age. A condition that landed
+// this turn is left alone: its effects have already applied tonight, but its
+// D turns start tomorrow.
 export async function decrementStatuses(battleFighterId: number, turnNumber: number): Promise<string[]> {
   const rows = await prisma.battleFighterStatus.findMany({
     where: { battleFighterId },
@@ -155,6 +188,7 @@ export async function decrementStatuses(battleFighterId: number, turnNumber: num
   const expired: string[] = [];
   for (const row of rows) {
     if (!isActive(row.activeFromTurn, turnNumber)) continue;
+    if (persistenceOf(row.status) === "lingering") continue;
     if (row.turnsRemaining <= 1) {
       expiredIds.push(row.id);
       expired.push(row.status.name);
@@ -206,25 +240,39 @@ export function scaleStatusDuration(
 
 export type ResolvedStatus = StatusEffect & { statusId: number; valence: StatusValence };
 
+// What capability left of the conditions a move reported: the ones that will
+// land, and the ones it scaled away to nothing. The dropped list is kept so
+// the engine can tell "the referee gave this move nothing" from "the referee
+// gave it something the fighter could not deliver".
+export type StatusResolution = {
+  kept: ResolvedStatus[];
+  dropped: { name: string; valence: StatusValence }[];
+};
+
 // Looks up each condition's intrinsic traits, then scales its duration by how
 // capable the fighter is at the move. An achievement rounding to 0 turns is
 // dropped: a fighter with no command of a move neither afflicts its opponent
-// nor grants itself a benefit.
+// nor grants itself a benefit. A lingering condition goes through the same
+// gate — a botched move still fails to land it — but once landed the number
+// is meaningless, since nothing counts it down.
 export async function resolveStatusesForApplication(
   statuses: StatusEffect[],
   capability: number,
   target: StatusTarget
-): Promise<ResolvedStatus[]> {
-  const resolved: ResolvedStatus[] = [];
+): Promise<StatusResolution> {
+  const resolution: StatusResolution = { kept: [], dropped: [] };
   for (const effect of statuses) {
     const status = await getOrCreateStatus(effect.name);
     if (!status) continue;
     const valence = status.valence === "boon" ? "boon" : "bane";
     const duration = scaleStatusDuration(effect.duration, capability, valence, target);
-    if (duration <= 0) continue;
-    resolved.push({ name: status.name, duration, statusId: status.id, valence });
+    if (duration <= 0) {
+      resolution.dropped.push({ name: status.name, valence });
+      continue;
+    }
+    resolution.kept.push({ name: status.name, duration, statusId: status.id, valence });
   }
-  return resolved;
+  return resolution;
 }
 
 // Cures run before afflictions so a move that removes and reapplies the same
@@ -279,13 +327,19 @@ export async function clearStatuses(battleFighterId: number): Promise<void> {
 //                                 fighter that shakes a condition off acts
 //                                 freely this turn and the referee is never
 //                                 asked to judge a state that has just ended
-//   expiry (duration runs out)    at the end of the turn, after that turn's
-//                                 over-time tick, so a condition's last turn
-//                                 is a real turn — expiring earlier would make
-//                                 a 1-turn status do nothing at all
+//   expiry (duration runs out)    timed conditions only: at the end of the
+//                                 turn, after that turn's over-time tick, so
+//                                 a condition's last turn is a real turn —
+//                                 expiring earlier would make a 1-turn status
+//                                 do nothing at all. A lingering condition
+//                                 never expires: it is cured, cleared, or
+//                                 carried off the field
 //   a cure from a move            when that move resolves; the cured fighter's
 //                                 own action this turn was already judged, so
 //                                 the relief lands from the next turn — except
 //                                 that a cured condition no longer ticks at
 //                                 the end of this one
-//   a newly applied condition     from the next turn (activeFromTurn)
+//   a newly applied condition     in effect at once — it modifies any move
+//                                 made after it landed, stops its carrier
+//                                 acting if it hasn't yet, and ticks tonight
+//                                 — but is not aged until the next turn

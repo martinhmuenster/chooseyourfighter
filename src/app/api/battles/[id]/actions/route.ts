@@ -27,6 +27,8 @@ const ERROR_STATUS: Record<BattleEngineError["code"], number> = {
   must_switch: 409,
   resolving: 409,
   already_joined: 409,
+  battle_started: 409,
+  team_already_set: 409,
   invalid_switch_target: 400,
   invalid_action: 400,
   invalid_team: 400,

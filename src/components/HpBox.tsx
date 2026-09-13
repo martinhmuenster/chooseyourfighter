@@ -12,13 +12,15 @@ function barColor(percent: number): string {
 export function HpBox({ fighter, align }: { fighter: FighterSlotView; align: "left" | "right" }) {
   const percent = Math.max(0, Math.min(100, fighter.hpPercent));
   return (
-    <div className={`pixel-panel px-3 py-2 min-w-[180px] max-w-[240px] ${align === "right" ? "text-right" : ""}`}>
+    <div
+      className={`pixel-panel px-2 py-1.5 min-w-[150px] max-w-[190px] sm:px-3 sm:py-2 sm:min-w-[180px] sm:max-w-[240px] ${align === "right" ? "text-right" : ""}`}
+    >
       <div className={`flex items-baseline gap-2 ${align === "right" ? "flex-row-reverse" : ""}`}>
-        <span className="font-pixel text-[11px] leading-tight truncate" title={fighter.name}>
+        <span className="font-pixel text-[10px] leading-snug break-words min-w-0 sm:text-[11px]" title={fighter.name}>
           {fighter.name}
         </span>
       </div>
-      <div className={`mt-2 flex items-center gap-1.5 ${align === "right" ? "flex-row-reverse" : ""}`}>
+      <div className={`mt-1.5 flex items-center gap-1.5 sm:mt-2 ${align === "right" ? "flex-row-reverse" : ""}`}>
         <span className="font-pixel text-[9px] text-amber-300">HP</span>
         <div className="h-2.5 flex-1 border-2 border-zinc-300 bg-zinc-900 overflow-hidden">
           <div className="hp-fill h-full" style={{ width: `${percent}%`, backgroundColor: barColor(percent) }} />
@@ -34,10 +36,15 @@ export function HpBox({ fighter, align }: { fighter: FighterSlotView; align: "le
             return (
               <span
                 key={s.name}
-                title={`${s.name} — ${s.turnsRemaining} turn${s.turnsRemaining === 1 ? "" : "s"} left${fx ? `; ${fx}` : ""}`}
-                className="border border-amber-500/70 bg-amber-950/70 px-1 text-[9px] leading-tight text-amber-200 truncate max-w-full"
+                title={`${s.name} — ${
+                  s.turnsRemaining === null
+                    ? "lingers until cured"
+                    : `${s.turnsRemaining} turn${s.turnsRemaining === 1 ? "" : "s"} left`
+                }${fx ? `; ${fx}` : ""}`}
+                className="border border-amber-500/70 bg-amber-950/70 px-1 text-[8px] leading-tight text-amber-200 truncate max-w-full sm:text-[9px]"
               >
-                {s.name} {s.turnsRemaining}
+                {s.name}
+                {s.turnsRemaining === null ? "" : ` ${s.turnsRemaining}`}
               </span>
             );
           })}

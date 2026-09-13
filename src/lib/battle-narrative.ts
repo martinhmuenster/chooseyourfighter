@@ -11,6 +11,13 @@ export type NarrativeInput = {
   targetName: string;
   moveText: string;
   actionOccurred: boolean;
+  // The fighter tried the move but has so little command of it that
+  // capability scaled everything it would have achieved to nothing. The move
+  // then does nothing at all — no damage, no conditions, and no cost either.
+  fizzled?: boolean;
+  // The target's condition that blocked the attack outright (immunity), or
+  // null. A blocked attack does no damage and leaves nothing on the target.
+  blockedBy: string | null;
   isCrit: boolean;
   opponentDamage: number;
   selfDamage: number;
@@ -38,11 +45,13 @@ export type TurnEventKind =
   | "status_cleared"
   | "skipped"
   | "move"
+  | "blocked"
   | "damage"
   | "heal"
   | "status_applied"
   | "status_removed"
   | "no_effect"
+  | "fizzled"
   | "faint"
   | "cancelled"
   | "status_damage"
@@ -66,6 +75,12 @@ export function composeMoveBeats(input: NarrativeInput): MoveBeat[] {
   const push = (kind: TurnEventKind, text: string, affects: MoveBeat["affects"]) =>
     beats.push({ kind, text, affects });
 
+  if (input.fizzled) {
+    push("fizzled", `But ${input.actorName} couldn't pull it off!`, "self");
+    return beats;
+  }
+
+  if (input.blockedBy) push("blocked", `${input.targetName} is ${input.blockedBy} and the attack was blocked!`, "opponent");
   if (input.isCrit) push("damage", "A critical hit!", "opponent");
   if (input.opponentDamage > 0) push("damage", `${input.targetName} took ${input.opponentDamage} damage.`, "opponent");
   if (input.statusRemovedFromOpponent.length)

@@ -62,7 +62,10 @@ export default function Home() {
     setName(loadPlayerName());
   }, []);
 
-  async function startBattle(fighterIds: number[]) {
+  // An AI battle starts with the team; a two-player one starts with a link,
+  // so the creator can send it before drafting and both players draft in
+  // the lobby while they wait for each other.
+  async function start(fighterIds?: number[]) {
     setStarting(true);
     setError(null);
     savePlayerName(name.trim());
@@ -79,11 +82,11 @@ export default function Home() {
   }
 
   return (
-    <main className="flex-1 flex flex-col items-center gap-8 p-6 sm:p-10">
+    <main className="flex-1 flex flex-col items-center gap-6 p-4 sm:gap-8 sm:p-10">
       <div className="flex flex-col items-center gap-2 text-center">
         <h1 className="font-pixel text-lg leading-relaxed text-zinc-100 sm:text-2xl">Choose Your Fighter</h1>
         <p className="max-w-md text-sm text-zinc-400">
-          Any fighter, any move. An AI referee decides what actually happens.
+          Any fighter, any move
         </p>
       </div>
 
@@ -111,7 +114,23 @@ export default function Home() {
         />
       </div>
 
-      <DraftGrid confirmLabel={mode === "pvp" ? "Create battle link" : "Start battle"} busy={starting} onConfirm={startBattle} />
+      {mode === "pvp" ? (
+        <div className="flex flex-col items-center gap-3 text-center">
+          <button
+            type="button"
+            disabled={starting}
+            onClick={() => start()}
+            className="font-pixel text-[10px] border-2 border-emerald-300 bg-emerald-700 px-4 py-2.5 text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-30 active:translate-y-px"
+          >
+            {starting ? "Creating..." : "Create battle link"}
+          </button>
+          <p className="max-w-sm text-sm text-zinc-400">
+            You get a link to send straight away. You both pick your teams while you wait for each other.
+          </p>
+        </div>
+      ) : (
+        <DraftGrid confirmLabel="Start battle" busy={starting} onConfirm={(ids) => start(ids)} />
+      )}
       {error && <p className="text-red-400">{error}</p>}
     </main>
   );

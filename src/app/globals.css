@@ -123,6 +123,25 @@ body {
   }
 }
 
+/* An attack blocked by immunity: a cold flash and a firm stand, no rattle. */
+@keyframes sprite-block {
+  0%,
+  100% {
+    filter: none;
+    transform: scale(1);
+  }
+  20%,
+  60% {
+    filter: drop-shadow(0 0 12px #7dd3fc) brightness(1.6);
+    transform: scale(1.06);
+  }
+  40%,
+  80% {
+    filter: drop-shadow(0 0 4px #7dd3fc);
+    transform: scale(1.02);
+  }
+}
+
 /* A condition landing: a wobble and a brief tint. */
 @keyframes sprite-status {
   0%,
@@ -191,6 +210,9 @@ body {
 .sprite-status {
   animation: sprite-status 0.6s steps(6) both;
 }
+.sprite-block {
+  animation: sprite-block 0.6s steps(5) both;
+}
 .sprite-enter {
   animation: sprite-enter 0.45s steps(5) both;
 }
@@ -201,6 +223,15 @@ body {
 /* The HP bar drains rather than jumps. */
 .hp-fill {
   transition: width 0.7s ease-out, background-color 0.3s;
+}
+
+/* The battle log draws its own always-visible scroll thumb (a phone's native
+   overlay bar only appears mid-scroll), so the native one is hidden. */
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
 
 /* Pixel-scaled emoji are crisp, not blurry. */

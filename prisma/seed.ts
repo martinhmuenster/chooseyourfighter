@@ -44,8 +44,8 @@ async function main() {
     const effects = sanitizeStatusEffects(status.effects);
     const row = await prisma.status.upsert({
       where: { name },
-      create: { name, clearChance: status.clearChance, valence: status.valence },
-      update: { clearChance: status.clearChance, valence: status.valence },
+      create: { name, persistence: status.persistence, clearChance: status.clearChance, valence: status.valence },
+      update: { persistence: status.persistence, clearChance: status.clearChance, valence: status.valence },
     });
     // Effects are replaced wholesale so a seed edit always wins over whatever
     // an earlier run (or the model) left behind.

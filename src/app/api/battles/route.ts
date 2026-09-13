@@ -16,24 +16,27 @@ function parseTeam(value: unknown): number[] | null {
   return value as number[];
 }
 
-// Body: { fighterIds: number[], mode: "ai" | "pvp", goofyMode?: boolean, name?: string }
-// Returns the battle id plus the creator's side-A token.
+// Body: { fighterIds?: number[], mode: "ai" | "pvp", goofyMode?: boolean, name?: string }
+// Returns the battle id plus the creator's side-A token. An AI battle needs
+// the team up front; a pvp battle can be created without one so the creator
+// has a link to share while drafting in the lobby.
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null);
-  const teamA = parseTeam(body?.fighterIds ?? body?.playerFighterIds);
-  if (!teamA) {
-    return NextResponse.json({ error: `fighterIds must be ${TEAM_SIZE} distinct fighter ids` }, { status: 400 });
-  }
   const mode = body?.mode === "pvp" ? "pvp" : "ai";
   const goofyMode = body?.goofyMode === true;
   const name = typeof body?.name === "string" ? body.name : undefined;
+  const rawTeam = body?.fighterIds ?? body?.playerFighterIds;
+  const teamA = rawTeam === undefined && mode === "pvp" ? undefined : parseTeam(rawTeam);
+  if (teamA === null) {
+    return NextResponse.json({ error: `fighterIds must be ${TEAM_SIZE} distinct fighter ids` }, { status: 400 });
+  }
 
   let teamB: number[] | undefined;
   if (mode === "ai") {
     // The AI drafts from every fighter in the database, avoiding the player's
     // own picks when there are enough others to choose from.
     const all = (await prisma.fighter.findMany({ select: { id: true } })).map((f) => f.id);
-    const others = all.filter((id) => !teamA.includes(id));
+    const others = all.filter((id) => !teamA!.includes(id));
     const candidates = others.length >= TEAM_SIZE ? others : all;
     if (candidates.length < TEAM_SIZE) {
       return NextResponse.json({ error: "not enough fighters to draft an opponent" }, { status: 503 });

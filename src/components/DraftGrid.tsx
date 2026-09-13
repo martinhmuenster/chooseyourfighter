@@ -108,7 +108,7 @@ export function DraftGrid({
           {shuffling ? "..." : "Shuffle"}
         </button>
       </div>
-      <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
+      <div className="grid w-full grid-cols-3 gap-2 sm:w-auto sm:grid-cols-6 sm:gap-3">
         {pool.map((fighter) => (
           <FighterCard
             key={fighter.id}
@@ -127,7 +127,7 @@ export function DraftGrid({
             onChange={(e) => setCustomName(e.target.value)}
             disabled={addingCustom}
             maxLength={40}
-            placeholder="Invent a fighter... (anything at all)"
+            placeholder="Invent a fighter..."
             className="flex-1 border-2 border-zinc-600 bg-zinc-900 px-3 py-2 text-sm text-white placeholder:text-zinc-600 focus:border-zinc-200 focus:outline-none disabled:opacity-50"
           />
           <button
@@ -147,7 +147,7 @@ export function DraftGrid({
       {customFighters.length > 0 && (
         <div className="flex flex-col items-center gap-2">
           <p className="font-pixel text-[9px] text-zinc-500">Your fighters</p>
-          <div className="flex flex-wrap justify-center gap-3">
+          <div className="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-center sm:gap-3">
             {customFighters.map((fighter) => (
               <FighterCard
                 key={fighter.id}

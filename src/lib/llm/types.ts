@@ -48,8 +48,15 @@ export type StatusEffect = {
 
 export type StatusValence = "boon" | "bane";
 
+// How a condition ends. "timed": it runs the referee's duration and then
+// expires, never early. "lingering": no timer; it stays until cured, until
+// its per-turn clear roll hits, or until its carrier leaves the field.
+export type StatusPersistence = "timed" | "lingering";
+
 // Intrinsic properties of a named condition, cached once in the Status table.
 export type StatusTraits = {
+  persistence: StatusPersistence;
+  // Only meaningful for a lingering condition; 0 for a timed one.
   clearChance: number;
   valence: StatusValence;
   effects: StatusEffectSpec[];
@@ -59,7 +66,8 @@ export type StatusTraits = {
 // A status currently on a fighter, as shown to the LLM when it judges a turn.
 // The effects ride along so the referee can be told what the engine already
 // applies and leave those numbers alone.
-export type ActiveStatus = { name: string; turnsRemaining: number; effects: StatusEffectSpec[] };
+// `turnsRemaining` is null for a lingering condition, which has no timer.
+export type ActiveStatus = { name: string; turnsRemaining: number | null; effects: StatusEffectSpec[] };
 
 // What one move does to the fighter it is used against. There is no heal:
 // a fighter never restores its enemy's HP, and leaving the field out of the

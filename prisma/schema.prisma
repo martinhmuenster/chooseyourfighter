@@ -112,6 +112,8 @@ model Battle {
   fighters BattleFighter[]
   log      BattleLogEntry[]
   batches  BattleEventBatch[]
+  contexts BattleTurnContext[]
+  feedback BattleFeedback[]
 }
 
 model BattleFighter {
@@ -141,8 +143,13 @@ model BattleFighter {
 model Status {
   id          Int      @id @default(autoincrement())
   name        String   @unique
-  // 0-100 per-turn chance the condition ends early. ~30 for sleep-like
-  // conditions, 0 for ones that run a fixed course.
+  // "timed" or "lingering". A timed condition runs the course the referee
+  // gave it and never ends early; a lingering one has no timer at all and
+  // stays until cured, shaken off by its clear roll, or its carrier leaves
+  // the field. Never both, so there is one way to say how long it lasts.
+  persistence String   @default("timed")
+  // 0-100 per-turn chance a LINGERING condition ends on its own. ~30 for
+  // sleep-like conditions, 0-5 for a burn or a poison. Always 0 when timed.
   clearChance Int      @default(0)
   // "boon" or "bane" — whether having this condition helps or hurts the
   // fighter carrying it. Intrinsic to the condition: "asleep" is a bane
@@ -185,8 +192,9 @@ model BattleFighterStatus {
   statusId        Int
   status          Status        @relation(fields: [statusId], references: [id])
   turnsRemaining  Int
-  // Statuses take effect the turn AFTER they are applied, so this is the
-  // applying turn + 1. Ignored by the tick until turnNumber reaches it.
+  // The applying turn + 1: the turn from which the condition is aged and
+  // rolled for an early clear. Its effects apply from the moment it lands;
+  // this only keeps the landing turn from counting as one of its turns.
   activeFromTurn  Int
   createdAt       DateTime      @default(now())
 
@@ -224,6 +232,58 @@ model BattleLogEntry {
 // browsers, and a spectator arriving late, can play a turn back beat by beat
 // rather than only the side that submitted the last action. Clients keep a
 // cursor (the last batch id they have shown) and ask for anything newer.
+// The referee's full input and output for one turn, kept so a player's
+// complaint about a beat can be read as "given this input, the model said
+// this, and the player says it was wrong" — and replayed against a changed
+// prompt. `contextJson` is the TurnResolutionContext verbatim, which is the
+// complete input including each mover's capability (deliberately withheld
+// from the prompt itself, so it lives nowhere else). One row per turn that
+// actually consulted the referee; a turn nobody could act in has none.
+model BattleTurnContext {
+  id          Int      @id @default(autoincrement())
+  battleId    String
+  battle      Battle   @relation(fields: [battleId], references: [id])
+  turnNumber  Int
+  // The model asked, and a short hash of the system prompt it was asked with.
+  // Without the hash there is no telling whether a complaint predates a fix.
+  model       String
+  promptHash  String
+  contextJson String
+  // The parsed outcome, or {"failed": reason} when the call itself failed and
+  // the engine fell back.
+  outcomeJson String
+  createdAt   DateTime @default(now())
+
+  @@unique([battleId, turnNumber])
+}
+
+// A player's or spectator's comment on one beat of the log: the raw material
+// for tuning the game. Pinned to the beat rather than the turn, because the
+// objection is usually to one line ("cactus is now soaked"), and carrying a
+// copy of that line since the narrative code can change underneath it.
+model BattleFeedback {
+  id         Int      @id @default(autoincrement())
+  battleId   String
+  battle     Battle   @relation(fields: [battleId], references: [id])
+  // The beat commented on: its batch, its index within that batch, and a
+  // copy of what it said at the time.
+  batchId    Int
+  batch      BattleEventBatch @relation(fields: [batchId], references: [id])
+  beatIndex  Int
+  beatKind   String
+  beatText   String
+  turnNumber Int
+  // "A", "B", or null for a spectator. From the token, never the body.
+  side       String?
+  comment    String
+  createdAt  DateTime @default(now())
+
+  // One comment per beat per side; spectators (null side) are not constrained,
+  // since there is nothing to identify them by.
+  @@unique([batchId, beatIndex, side])
+  @@index([battleId, id])
+}
+
 model BattleEventBatch {
   id         Int      @id @default(autoincrement())
   battleId   String
@@ -231,6 +291,8 @@ model BattleEventBatch {
   turnNumber Int
   eventsJson String
   createdAt  DateTime @default(now())
+
+  feedback BattleFeedback[]
 
   @@index([battleId, id])
 }

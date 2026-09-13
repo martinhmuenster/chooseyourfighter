@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { composeMoveNarrative, type NarrativeInput } from "./battle-narrative";
+import { composeMoveBeats, composeMoveNarrative, type NarrativeInput } from "./battle-narrative";
 
 function input(overrides: Partial<NarrativeInput> = {}): NarrativeInput {
+  // (fizzled is optional and defaults to false)
   return {
     actorName: "Jaguar",
     targetName: "Hiker",
     moveText: "bite",
     actionOccurred: true,
+    blockedBy: null,
     isCrit: false,
     opponentDamage: 0,
     selfDamage: 0,
@@ -24,6 +26,12 @@ function input(overrides: Partial<NarrativeInput> = {}): NarrativeInput {
 }
 
 describe("composeMoveNarrative", () => {
+  it("narrates a blocked attack and leaves the target untouched", () => {
+    expect(
+      composeMoveNarrative(input({ blockedBy: "immune", statusAppliedToSelf: ["winded"] }))
+    ).toBe("Jaguar used bite! Hiker is immune and the attack was blocked! Jaguar is now winded.");
+  });
+
   it("reports damage and a crit", () => {
     expect(composeMoveNarrative(input({ opponentDamage: 42, isCrit: true }))).toBe(
       "Jaguar used bite! A critical hit! Hiker took 42 damage."
@@ -76,5 +84,11 @@ describe("composeMoveNarrative", () => {
     expect(composeMoveNarrative(input({ actionOccurred: false, opponentDamage: 99 }))).toBe(
       "Jaguar had already fainted and couldn't act."
     );
+  });
+
+  it("a fizzled move is just the attempt and the failure, nothing else", () => {
+    const beats = composeMoveBeats(input({ fizzled: true, opponentDamage: 30, statusAppliedToSelf: ["fatigued"] }));
+    expect(beats.map((b) => b.kind)).toEqual(["move", "fizzled"]);
+    expect(beats[1].text).toBe("But Jaguar couldn't pull it off!");
   });
 });

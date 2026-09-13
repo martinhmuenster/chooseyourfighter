@@ -37,6 +37,9 @@ export function useBattle(battleId: string) {
   // The id of the newest batch that has finished playing: the log shows
   // history up to here, plus the partial batch in `playback`.
   const [playedBatchId, setPlayedBatchId] = useState(0);
+  // The turn number of the batch in `playback`, so the log can file its beats
+  // under the right heading while they land.
+  const [playbackTurn, setPlaybackTurn] = useState<number | null>(null);
 
   // The id of the newest batch this client has taken in (queued for playback
   // or already shown); anything newer is news. Advanced on arrival, not after
@@ -68,6 +71,7 @@ export function useBattle(battleId: string) {
         const item = queue.current.shift()!;
         for (const batch of item.batches) {
           setPlayback([]);
+          setPlaybackTurn(batch.turnNumber);
           for (const event of batch.events) {
             if (!alive.current) return;
             setPlayback((shown) => [...shown, event]);
@@ -198,7 +202,7 @@ export function useBattle(battleId: string) {
   // While a turn is playing, the board shows the beat that has just landed
   // rather than the end-of-turn state, so the order of operations is visible.
   const latestBeat = playback[playback.length - 1];
-  const displayState = state && latestBeat ? applyBeat(state, latestBeat) : state;
+  const displayState = state && latestBeat ? applyBeats(state, playback) : state;
   // Settled history: batches this client has fully played. A batch that is
   // queued but not yet shown must not appear in the log ahead of its beats.
   const history = state ? state.history.filter((b) => b.id <= playedBatchId) : [];
@@ -214,12 +218,14 @@ export function useBattle(battleId: string) {
   return {
     state: displayState,
     settledState: state,
+    token,
     isLoading,
     // A turn that has already resolved server-side must not accept another
     // action until the player has seen it play out.
     isBusy: isSubmitting || isPlaying,
     isPlaying,
     playback,
+    playbackTurn,
     history,
     latestBeat: latestBeat ?? null,
     beatSerial,
@@ -237,24 +243,46 @@ export function useBattle(battleId: string) {
   };
 }
 
-// Rebuilds the board as it stood immediately after one beat: the active
-// fighters' HP and which slot is out, with everything else left at the
-// end-of-turn state. Faint styling is derived from the stepped HP so a
-// fighter greys out on the beat it actually drops.
-function applyBeat(state: BattleStateView, event: TurnEvent): BattleStateView {
+// Rebuilds the board as it stood immediately after the latest beat: the
+// active fighters' HP and which slot is out, plus their condition lists from
+// the most recent beat in this batch that changed them, with everything else
+// left at the pre-turn state. Faint styling is derived from the stepped HP so
+// a fighter greys out on the beat it actually drops, a condition badge
+// appears on the beat that inflicted it, and the field changes on the beat
+// of the move that set it. A snapshot is applied to the slot
+// that was active when it was taken: a fighter sent out later in the same
+// batch arrives with no conditions, which the pre-turn state already says.
+function applyBeats(state: BattleStateView, playback: TurnEvent[]): BattleStateView {
+  const event = playback[playback.length - 1];
+  let snapshot: TurnEvent | undefined;
+  let weather: TurnEvent | undefined;
+  for (let i = playback.length - 1; i >= 0 && !(snapshot && weather); i--) {
+    if (!snapshot && playback[i].statuses) snapshot = playback[i];
+    if (!weather && playback[i].environment !== undefined) weather = playback[i];
+  }
   const patchSide = (side: BattleStateView["sideA"], key: Side) => ({
     ...side,
     activeSlot: event.activeSlot[key],
     fighters: side.fighters.map((f) => {
-      if (f.slot !== event.activeSlot[key]) return f;
+      let patched = f;
+      if (snapshot?.statuses && f.slot === snapshot.activeSlot[key]) {
+        patched = { ...patched, statuses: snapshot.statuses[key] };
+      }
+      if (f.slot !== event.activeSlot[key]) return patched;
       const currentHp = Math.max(0, Math.min(f.maxHp, event.activeHp[key]));
       return {
-        ...f,
+        ...patched,
         currentHp,
         hpPercent: f.maxHp > 0 ? Math.round((currentHp / f.maxHp) * 100) : 0,
         fainted: currentHp <= 0,
       };
     }),
   });
-  return { ...state, sideA: patchSide(state.sideA, "A"), sideB: patchSide(state.sideB, "B") };
+  return {
+    ...state,
+    sideA: patchSide(state.sideA, "A"),
+    sideB: patchSide(state.sideB, "B"),
+    // The weather changes on the beat that set or ended it.
+    ...(weather ? { environment: weather.environment ?? null } : {}),
+  };
 }
