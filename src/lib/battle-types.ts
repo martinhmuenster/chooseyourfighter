@@ -40,6 +40,8 @@ export class BattleEngineError extends Error {
       | "invalid_action"
       | "not_your_side"
       | "resolving"
+      | "stale_turn"
+      | "already_chosen"
       | "already_joined"
       | "battle_started"
       | "team_already_set"
@@ -167,7 +169,10 @@ export type LogEntryView = {
 
 // A persisted resolution's beats. Clients keep the id of the last batch they
 // have played and ask for anything newer.
-export type EventBatch = { id: number; turnNumber: number; events: TurnEvent[] };
+// `createdAt` is server time (epoch ms). Clients start playing a fresh batch a
+// fixed lead after it, so every viewer sees the same beat at the same moment
+// whichever way the batch reached them.
+export type EventBatch = { id: number; turnNumber: number; createdAt: number; events: TurnEvent[] };
 
 export type BattleStateView = {
   id: string;
@@ -200,6 +205,9 @@ export type BattleStateView = {
   // the log can mark them. Empty for a spectator, who cannot be identified.
   commented: Record<number, number[]>;
   latestBatchId: number;
+  // Server clock (epoch ms) when this view was built, so a client can map
+  // batch timestamps onto its own clock.
+  serverTime: number;
   // Batches newer than the cursor the caller passed (all of them if none).
   batches: EventBatch[];
 };

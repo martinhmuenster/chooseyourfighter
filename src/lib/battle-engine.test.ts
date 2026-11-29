@@ -5,6 +5,7 @@ import {
   BattleEngineError,
   createBattle,
   getBattleState,
+  getBattleVersion,
   joinBattle,
   submitAction,
   submitTeam,
@@ -1477,6 +1478,64 @@ describe("turn events", () => {
   });
 });
 
+describe("live stream fingerprint", () => {
+  // updatedAt has millisecond resolution; a beat between writes keeps two
+  // steps of a fast test from landing in the same millisecond.
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it("changes on every step a viewer can see, and only then", async () => {
+    const teamA = await makeTeam("ver-a", 100, 60);
+    const teamB = await makeTeam("ver-b", 100, 40);
+    const { battle } = await createBattle({ mode: "pvp", nameA: "Ada" });
+    const seen = new Set<string>();
+    const step = async () => {
+      await tick();
+      const version = await getBattleVersion(battle.id);
+      expect(version).not.toBeNull();
+      expect(seen.has(version!)).toBe(false);
+      seen.add(version!);
+    };
+
+    await step(); // created
+    expect(await getBattleVersion(battle.id)).toBe([...seen][0]); // idle: unchanged
+    await joinBattle(battle.id, { nameB: "Bob" });
+    await step();
+    // The first team only writes fighter rows, not the Battle row.
+    await submitTeam(battle.id, "A", ids(teamA));
+    await step();
+    await submitTeam(battle.id, "B", ids(teamB));
+    await step();
+
+    const capSpy = mockMoveStats(50);
+    const spy = mockReferee({ sideA: attack(10), sideB: attack(10) });
+    await submitAction(battle.id, "A", { type: "move", text: "jab" });
+    await step(); // A's choice is pending
+    await submitAction(battle.id, "B", { type: "move", text: "poke" });
+    await step(); // the turn resolved
+    capSpy.mockRestore();
+    spy.mockRestore();
+
+    expect(await getBattleVersion("no-such-battle")).toBeNull();
+  });
+
+  it("stamps each batch with its server time so viewers can start it together", async () => {
+    const teamA = await makeTeam("ver-time-a", 100, 60);
+    const teamB = await makeTeam("ver-time-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const capSpy = mockMoveStats(50);
+    const spy = mockReferee({ sideA: attack(10), sideB: attack(10) });
+    const before = Date.now();
+    const state = await submitTurnAction(battle.id, { type: "move", text: "jab" });
+    expect(state.batches.length).toBeGreaterThan(0);
+    for (const batch of state.batches) {
+      expect(batch.createdAt).toBeGreaterThanOrEqual(before - 1000);
+      expect(batch.createdAt).toBeLessThanOrEqual(state.serverTime);
+    }
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+});
+
 describe("general feedback", () => {
   it("records where it was sent from, and the battle's turn when it came from one", async () => {
     const teamA = await makeTeam("gfb-a", 100, 60);
@@ -1501,5 +1560,37 @@ describe("general feedback", () => {
       [`${tag} too slow`, battle.id, "A", 0],
       [`${tag} ghost`, null, null, null],
     ]);
+  });
+});
+
+describe("stale choices", () => {
+  it("refuses a second choice for the same turn, and a choice made on a board that has moved on", async () => {
+    const teamA = await makeTeam("stale-a", 100, 60);
+    const teamB = await makeTeam("stale-b", 100, 40);
+    const { battle } = await createBattle({ teamA: ids(teamA), mode: "pvp" });
+    await joinBattle(battle.id, { teamB: ids(teamB) });
+    const capSpy = mockMoveStats(50);
+    const spy = mockReferee({ sideA: attack(10), sideB: attack(10) });
+
+    await submitAction(battle.id, "A", { type: "move", text: "jab" }, Math.random, { forTurn: 0 });
+    // The buttons came back up (a stale view) and A picked again: refused,
+    // and A's first choice stands.
+    await expect(
+      submitAction(battle.id, "A", { type: "move", text: "uppercut" }, Math.random, { forTurn: 0 })
+    ).rejects.toMatchObject({ code: "already_chosen" } satisfies Partial<BattleEngineError>);
+
+    await submitAction(battle.id, "B", { type: "move", text: "poke" }, Math.random, { forTurn: 0 });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0].sideA.action?.moveText).toBe("jab");
+
+    // The turn resolved; a click from a board still showing turn 0 must not
+    // become turn 1's move.
+    await expect(
+      submitAction(battle.id, "A", { type: "move", text: "uppercut" }, Math.random, { forTurn: 0 })
+    ).rejects.toMatchObject({ code: "stale_turn" } satisfies Partial<BattleEngineError>);
+    expect((await getBattleState(battle.id)).pending).toEqual({ A: false, B: false });
+
+    capSpy.mockRestore();
+    spy.mockRestore();
   });
 });

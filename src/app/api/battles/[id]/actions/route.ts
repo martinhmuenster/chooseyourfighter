@@ -26,6 +26,8 @@ const ERROR_STATUS: Record<BattleEngineError["code"], number> = {
   battle_over: 409,
   must_switch: 409,
   resolving: 409,
+  stale_turn: 409,
+  already_chosen: 409,
   already_joined: 409,
   battle_started: 409,
   team_already_set: 409,
@@ -52,7 +54,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!side) return NextResponse.json({ error: "missing or invalid player token" }, { status: 403 });
 
   try {
-    const state = await submitAction(id, side, action);
+    // The turn the client chose on, if it says; see submitAction.
+    const forTurn = (body as { forTurn?: unknown }).forTurn;
+    const state = await submitAction(id, side, action, Math.random, {
+      forTurn: Number.isInteger(forTurn) ? (forTurn as number) : undefined,
+    });
     return NextResponse.json(state);
   } catch (err) {
     if (err instanceof BattleEngineError) {
