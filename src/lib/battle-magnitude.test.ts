@@ -9,7 +9,7 @@ import {
   resolveMagnitude,
 } from "./battle-damage";
 import { MAX_CAPABILITY, scaleStatusDuration } from "./battle-status";
-import { parseOutcomeForTest } from "./llm/battle-agent";
+import { parseOutcomeForTest, repairSidesForTest } from "./llm/battle-agent";
 
 const ctx = { capability: 100, maxHp: 50, damageDealt: 40 };
 
@@ -166,5 +166,61 @@ describe("a fighter never heals its opponent", () => {
     });
     expect(parsed?.opponent.damage).toEqual({ percent: 60, of: "capability" });
     expect(parsed?.self.heal).toBeNull();
+  });
+});
+
+describe("payloads sent as JSON text", () => {
+  // Haiku 5.5 sometimes sends a side's whole outcome, or a part of it, as a
+  // JSON string. Before this was read back, the move played as "no effect".
+  it("reads a whole side sent as a string, exactly as if it were structure", () => {
+    const outcome = {
+      opponent: { damage: { percent: 60, of: "capability" }, statusAdded: [{ name: "dazed", duration: 2 }] },
+      self: { heal: { percent: 50, of: "damageDealt" }, statusAdded: [] },
+      reasoning: "drain",
+    };
+    expect(parseOutcomeForTest(JSON.stringify(outcome))).toEqual(parseOutcomeForTest(outcome));
+    expect(parseOutcomeForTest(JSON.stringify(outcome))?.opponent.damage).toEqual({ percent: 60, of: "capability" });
+  });
+
+  it("reads nested parts sent as strings", () => {
+    const parsed = parseOutcomeForTest({
+      opponent: JSON.stringify({ damage: { percent: 30, of: "capability" } }),
+      self: { statusAdded: JSON.stringify([{ name: "fatigued", duration: 3 }]) },
+    });
+    expect(parsed?.opponent.damage).toEqual({ percent: 30, of: "capability" });
+    expect(parsed?.self.statusAdded).toEqual([{ name: "fatigued", duration: 3 }]);
+  });
+
+  it("still rejects text that is not a payload", () => {
+    expect(parseOutcomeForTest("it bites")).toBeNull();
+    expect(parseOutcomeForTest("{not json")).toBeNull();
+  });
+});
+
+describe("an answer that spilled into one side's string", () => {
+  // Captured from Haiku 5.5 replaying a production turn: side B opened as a
+  // string and the rest of the answer, side A included, landed inside it.
+  const spilled =
+    '{"opponent": {"damage": {"percent": 70, "of": "capability"}, "statusAdded": []}, "self": {"heal": {"percent": 70, "of": "damageDealt"}, "statusAdded": []}, "reasoning": "drain"}, ' +
+    '"sideA": {"opponent": {"damage": {"percent": 45, "of": "capability"}, "statusAdded": []}, "self": {"statusAdded": [{"name": "fatigued", "duration": 3}]}, "reasoning": "ram"}}';
+
+  it("recovers both sides", () => {
+    const repaired = repairSidesForTest({ sideB: spilled });
+    expect(parseOutcomeForTest(repaired.sideB)?.opponent.damage).toEqual({ percent: 70, of: "capability" });
+    expect(parseOutcomeForTest(repaired.sideB)?.self.heal).toEqual({ percent: 70, of: "damageDealt" });
+    expect(parseOutcomeForTest(repaired.sideA)?.opponent.damage).toEqual({ percent: 45, of: "capability" });
+    expect(parseOutcomeForTest(repaired.sideA)?.self.statusAdded).toEqual([{ name: "fatigued", duration: 3 }]);
+  });
+
+  it("never overwrites a side that arrived properly", () => {
+    const own = { opponent: { damage: { percent: 10, of: "capability" } }, self: {} };
+    const repaired = repairSidesForTest({ sideA: own, sideB: spilled });
+    expect(repaired.sideA).toBe(own);
+  });
+
+  it("leaves well-formed answers and junk text alone", () => {
+    const fine = { sideA: { opponent: {}, self: {} }, sideB: { opponent: {}, self: {} } };
+    expect(repairSidesForTest(fine)).toEqual(fine);
+    expect(repairSidesForTest({ sideA: "it bites" })).toEqual({ sideA: "it bites" });
   });
 });

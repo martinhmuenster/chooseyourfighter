@@ -181,7 +181,25 @@ function buildUserMessage(context: TurnResolutionContext): string {
   ].join("\n\n");
 }
 
-function parseMagnitude(raw: unknown, allowDamageDealt: boolean): Magnitude | null {
+// Haiku 5.5 sometimes sends a nested object or array as its JSON text rather
+// than as structure (the tool is not strict) — seen on about one turn in six
+// in replays of production turns, and every one was a move silently playing
+// as "no effect". Read the text back into structure wherever a payload is
+// expected; anything that does not parse is left as it was and rejected by
+// the usual checks.
+function decoded(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const text = raw.trim();
+  if (!text.startsWith("{") && !text.startsWith("[")) return raw;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return raw;
+  }
+}
+
+function parseMagnitude(rawInput: unknown, allowDamageDealt: boolean): Magnitude | null {
+  const raw = decoded(rawInput);
   if (!raw || typeof raw !== "object") return null;
   const input = raw as Record<string, unknown>;
   const percent = clampInt(input.percent, 0, 200, 0);
@@ -201,7 +219,8 @@ function normalizeStatusName(value: unknown): string | null {
   return name;
 }
 
-function parseStatuses(raw: unknown): StatusEffect[] {
+function parseStatuses(rawInput: unknown): StatusEffect[] {
+  const raw = decoded(rawInput);
   if (!Array.isArray(raw)) return [];
   const out: StatusEffect[] = [];
   for (const item of raw) {
@@ -215,7 +234,8 @@ function parseStatuses(raw: unknown): StatusEffect[] {
   return out.slice(0, 4);
 }
 
-function parseStatusRemovals(raw: unknown): string[] {
+function parseStatusRemovals(rawInput: unknown): string[] {
+  const raw = decoded(rawInput);
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   for (const item of raw) {
@@ -225,8 +245,9 @@ function parseStatusRemovals(raw: unknown): string[] {
   return out.slice(0, 4);
 }
 
-function asRecord(raw: unknown): Record<string, unknown> {
-  return (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+function asRecord(rawInput: unknown): Record<string, unknown> {
+  const raw = decoded(rawInput);
+  return (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
 }
 
 function parseOpponentPayload(raw: unknown): OpponentPayload {
@@ -247,7 +268,8 @@ function parseSelfPayload(raw: unknown): SelfPayload {
   };
 }
 
-function parseEnvironment(raw: unknown): EnvironmentChange | null {
+function parseEnvironment(rawInput: unknown): EnvironmentChange | null {
+  const raw = decoded(rawInput);
   if (!raw || typeof raw !== "object") return null;
   const input = raw as Record<string, unknown>;
   const name = normalizeStatusName(input.name);
@@ -255,8 +277,9 @@ function parseEnvironment(raw: unknown): EnvironmentChange | null {
   return { name, duration: clampInt(input.duration, 0, 10, 3) };
 }
 
-function parseOutcome(raw: unknown): TurnActionOutcome | null {
-  if (!raw || typeof raw !== "object") return null;
+function parseOutcome(rawInput: unknown): TurnActionOutcome | null {
+  const raw = decoded(rawInput);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const input = raw as Record<string, unknown>;
   const opponent = parseOpponentPayload(input.opponent);
   const self = parseSelfPayload(input.self);
@@ -276,6 +299,35 @@ function parseOutcome(raw: unknown): TurnActionOutcome | null {
 export const parseOutcomeForTest = parseOutcome;
 export const buildUserMessageForTest = buildUserMessage;
 
+// The other half of the JSON-text problem (see `decoded`). Sometimes Haiku 5.5
+// opens one side as a string and never closes it, so the rest of the answer
+// ends up inside that string: sideB holds `{...B...}, "sideA": {...A...}}`
+// and sideA is absent. That is invalid JSON on its own, but with its key put
+// back in front it is exactly the top-level object the tool asked for. So for
+// a side that arrives as unparseable text, rebuild that object and take any
+// side it yields that the answer does not already have. Without this, both
+// moves of such a turn played as "no effect".
+function repairSides(data: Record<string, unknown>): Record<string, unknown> {
+  const repaired = { ...data };
+  for (const key of ["sideA", "sideB"] as const) {
+    const value = data[key];
+    if (typeof value !== "string" || decoded(value) !== value) continue;
+    let rebuilt: unknown;
+    try {
+      rebuilt = JSON.parse(`{"${key}": ${value.trim()}`);
+    } catch {
+      continue;
+    }
+    const sides = asRecord(rebuilt);
+    for (const side of ["sideA", "sideB"] as const) {
+      if (side === key || typeof data[side] !== "object" || data[side] === null) repaired[side] = sides[side] ?? repaired[side];
+    }
+  }
+  return repaired;
+}
+
+export const repairSidesForTest = repairSides;
+
 export async function resolveTurn(
   client: Anthropic,
   context: TurnResolutionContext
@@ -292,11 +344,12 @@ export async function resolveTurn(
   });
   if (!result.ok) return result;
 
+  const data = repairSides(result.data);
   return {
     ok: true,
     data: {
-      sideA: context.sideA.action ? parseOutcome(result.data.sideA) : null,
-      sideB: context.sideB.action ? parseOutcome(result.data.sideB) : null,
+      sideA: context.sideA.action ? parseOutcome(data.sideA) : null,
+      sideB: context.sideB.action ? parseOutcome(data.sideB) : null,
     },
   };
 }
