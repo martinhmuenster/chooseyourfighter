@@ -33,7 +33,12 @@ export type StatusEffectKindInfo = {
   // The referee is told these numbers so it does not price them in a second
   // time; this is how one shows up in its status list.
   describe: (magnitude: number) => string;
+  // The same number as a full sentence for players, on the condition card
+  // a badge opens. Written about "it", the fighter carrying the condition.
+  explain: (magnitude: number) => string;
 };
+
+const pct = (n: number) => `${Math.abs(n)}%`;
 
 const signed = (n: number) => (n > 0 ? `+${n}%` : `${n}%`);
 const signedPoints = (n: number) => (n > 0 ? `+${n}` : `${n}`);
@@ -44,36 +49,42 @@ export const STATUS_EFFECT_INFO: Record<StatusEffectKind, StatusEffectKindInfo> 
     min: 1,
     max: 50,
     describe: (m) => `loses ${m}% max HP each turn`,
+    explain: (m) => `Loses ${m}% of its max HP at the end of every turn.`,
   },
   heal_over_time: {
     unit: "percent of the carrier's max HP recovered at the end of each turn",
     min: 1,
     max: 50,
     describe: (m) => `recovers ${m}% max HP each turn`,
+    explain: (m) => `Recovers ${m}% of its max HP at the end of every turn.`,
   },
   skip_turn: {
     unit: "percent chance each turn that the carrier cannot act at all",
     min: 1,
     max: 100,
     describe: (m) => (m >= 100 ? "cannot act" : `${m}% chance of not acting`),
+    explain: (m) => (m >= 100 ? "Cannot act at all." : `${m}% chance each turn that it cannot act.`),
   },
   attack_modifier: {
     unit: "signed percent applied to the damage the carrier deals",
     min: -75,
     max: 75,
     describe: (m) => `attack ${signed(m)}`,
+    explain: (m) => `Its attacks deal ${pct(m)} ${m >= 0 ? "more" : "less"} damage.`,
   },
   defense_modifier: {
     unit: "signed percent applied to the carrier's resistance (positive = takes less damage)",
     min: -75,
     max: 75,
     describe: (m) => `defense ${signed(m)}`,
+    explain: (m) => `Takes ${pct(m)} ${m >= 0 ? "less" : "more"} damage from attacks.`,
   },
   speed_modifier: {
     unit: "signed percent applied to the carrier's speed for turn order",
     min: -75,
     max: 75,
     describe: (m) => `speed ${signed(m)}`,
+    explain: (m) => `${pct(m)} ${m >= 0 ? "faster" : "slower"} when deciding who moves first.`,
   },
   // A blocked attack does nothing to the carrier at all: no damage, and none
   // of the conditions it would have inflicted. Only attacks that would have
@@ -84,6 +95,10 @@ export const STATUS_EFFECT_INFO: Record<StatusEffectKind, StatusEffectKindInfo> 
     min: 1,
     max: 100,
     describe: (m) => (m >= 100 ? "immune to damaging attacks" : `${m}% chance to block a damaging attack`),
+    explain: (m) =>
+      m >= 100
+        ? "Blocks every damaging attack, and anything that attack would have inflicted."
+        : `${m}% chance to block a damaging attack outright, along with anything it would have inflicted.`,
   },
   // Goofiness is a property of the move, but a target can make the whole
   // scene sillier: these points are added to the goofiness of every move
@@ -96,6 +111,8 @@ export const STATUS_EFFECT_INFO: Record<StatusEffectKind, StatusEffectKindInfo> 
     min: -60,
     max: 60,
     describe: (m) => `${signedPoints(m)} goofiness against it`,
+    explain: (m) =>
+      `Moves used against it count as ${Math.abs(m)} points ${m >= 0 ? "goofier" : "more serious"}, so in goofy mode they hit it ${m >= 0 ? "harder" : "softer"}.`,
   },
   // Critical-hit rate is a property of the move, but a fighter's state can
   // sharpen or dull its aim: these points are added to the crit chance of
@@ -105,6 +122,7 @@ export const STATUS_EFFECT_INFO: Record<StatusEffectKind, StatusEffectKindInfo> 
     min: -50,
     max: 50,
     describe: (m) => `crit chance ${signed(m)}`,
+    explain: (m) => `Its moves are ${Math.abs(m)} points ${m >= 0 ? "more" : "less"} likely to land a critical hit.`,
   },
 };
 
@@ -201,6 +219,10 @@ export function summarizeEffects(effectLists: StatusEffectSpec[][]): MechanicalS
     }
   }
   return summary;
+}
+
+export function explainEffect(effect: StatusEffectSpec): string {
+  return STATUS_EFFECT_INFO[effect.kind].explain(effect.magnitude);
 }
 
 // The compact form shown to the referee next to a status name.

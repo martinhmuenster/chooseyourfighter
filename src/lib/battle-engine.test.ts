@@ -361,7 +361,7 @@ describe("battle-engine", () => {
     // A status applied on turn 1 is active from turn 2 onward, and reaches the
     // referee with the numbers the engine applies for it.
     expect(context.sideB.fighter.statuses).toEqual([
-      { name: S("drowsy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }] },
+      { name: S("drowsy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }], valence: "bane", clearChance: 0 },
     ]);
     expect(context.sideA.fighter.statuses).toEqual([]);
     // Speed and HP are deliberately not part of what the referee sees.
@@ -389,7 +389,7 @@ describe("battle-engine", () => {
     const applied = events.find((e) => e.kind === "status_applied");
     expect(applied?.target).toBe("B");
     expect(applied?.statuses?.B).toEqual([
-      { name: S("groggy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }] },
+      { name: S("groggy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }], valence: "bane", clearChance: 0 },
     ]);
     expect(applied?.statuses?.A).toEqual([]);
     // ...and every other beat leaves the lists alone.
@@ -530,6 +530,30 @@ describe("battle-engine", () => {
     spy.mockRestore();
   });
 
+  it("shows the client a condition's valence and, for a lingering one, its chance to wear off", async () => {
+    const teamA = await makeTeam("card-a", 100, 60);
+    const teamB = await makeTeam("card-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const capSpy = mockMoveStats(MAX_CAPABILITY);
+    const statusSpy = mockStatusTraits(20, "boon", [{ kind: "heal_over_time", magnitude: 5 }]);
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: null, statusAdded: [], statusRemoved: [] },
+        self: { damage: null, heal: null, statusAdded: [{ name: S("rooted"), duration: 3 }], statusRemoved: [] },
+      },
+      sideB: null,
+    });
+
+    const state = await submitTurnAction(battle.id, { type: "move", text: "take root" });
+    expect(state.sideA.fighters[0].statuses).toEqual([
+      { name: S("rooted"), turnsRemaining: null, effects: [{ kind: "heal_over_time", magnitude: 5 }], valence: "boon", clearChance: 20 },
+    ]);
+
+    spy.mockRestore();
+    statusSpy.mockRestore();
+    capSpy.mockRestore();
+  });
+
   it("does not fizzle a move the referee gave nothing to achieve: a pure cost still costs", async () => {
     const teamA = await makeTeam("nofizzle-a", 100, 60);
     const teamB = await makeTeam("nofizzle-b", 100, 40);
@@ -631,7 +655,7 @@ describe("status lifecycle", () => {
     // the end of turn 2. A lingering one is still there on turn 5, ticking.
     let state = await submitTurnAction(battle.id, { type: "move", text: "venom" });
     expect(state.sideB.fighters[0].statuses).toEqual([
-      { name: S("venom"), turnsRemaining: null, effects: [{ kind: "damage_over_time", magnitude: 5 }] },
+      { name: S("venom"), turnsRemaining: null, effects: [{ kind: "damage_over_time", magnitude: 5 }], valence: "bane", clearChance: 0 },
     ]);
     spy.mockResolvedValue({ ok: true, data: { sideA: attack(1, "maxHp"), sideB: attack(1, "maxHp") } });
     for (let turn = 2; turn <= 5; turn++) {
@@ -800,7 +824,7 @@ describe("mechanical status effects", () => {
     expect(tick?.activeHp.B).toBe(27);
     // The landing turn is not one of its counted turns, so it is still whole.
     expect(t1.sideB.fighters[0].statuses).toEqual([
-      { name: S("smoulder"), turnsRemaining: 3, effects: [{ kind: "damage_over_time", magnitude: 10 }] },
+      { name: S("smoulder"), turnsRemaining: 3, effects: [{ kind: "damage_over_time", magnitude: 10 }], valence: "bane", clearChance: 0 },
     ]);
 
     // Turn 2: refreshed by the same move, it burns again and now counts down.
