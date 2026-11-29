@@ -1,8 +1,8 @@
 "use client";
 
 import { use, useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { BattleDeadEnd } from "@/components/BattleDeadEnd";
 import { PixelEmoji } from "@/components/PixelEmoji";
 import { api } from "@/lib/client/api";
 import { loadIdentity, loadPlayerName, saveIdentity, savePlayerName } from "@/lib/client/battle-identity";
@@ -17,6 +17,10 @@ export default function JoinPage({ params }: { params: Promise<{ id: string }> }
   const router = useRouter();
   const [state, setState] = useState<BattleStateView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The battle does not exist any more (an old link, or a reseeded database).
+  const [notFound, setNotFound] = useState(false);
+  // Someone else claimed side B between this page loading and the click.
+  const [seatTaken, setSeatTaken] = useState(false);
   const [name, setName] = useState("");
   const [joining, setJoining] = useState(false);
 
@@ -30,8 +34,12 @@ export default function JoinPage({ params }: { params: Promise<{ id: string }> }
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setName(loadPlayerName());
     api<BattleStateView>(`/api/battles/${id}`).then((res) => {
-      if (res.ok) setState(res.body);
-      else setError(res.error);
+      if (res.ok) {
+        setState(res.body);
+      } else {
+        setError(res.error);
+        setNotFound(res.status === 404);
+      }
     });
   }, [id, router]);
 
@@ -43,7 +51,9 @@ export default function JoinPage({ params }: { params: Promise<{ id: string }> }
       body: { name: name.trim() || undefined },
     });
     if (!res.ok) {
-      setError(res.status === 409 ? "Someone else already joined this battle." : res.error);
+      if (res.status === 409) setSeatTaken(true);
+      else if (res.status === 404) setNotFound(true);
+      else setError(res.error);
       setJoining(false);
       return;
     }
@@ -51,27 +61,33 @@ export default function JoinPage({ params }: { params: Promise<{ id: string }> }
     router.push(`/battle/${id}`);
   }
 
+  if (notFound) {
+    return <BattleDeadEnd title="This battle link has expired." detail="The battle it pointed to no longer exists." />;
+  }
   if (error && !state) {
-    return (
-      <main className="flex-1 flex flex-col items-center justify-center gap-4 text-red-400">
-        <p>{error}</p>
-        <Link href="/" className="font-pixel text-[10px] text-zinc-300 underline">
-          Start your own battle
-        </Link>
-      </main>
-    );
+    return <BattleDeadEnd title="Couldn't load this battle." detail={error} />;
   }
   if (!state) {
     return <main className="flex-1 flex items-center justify-center font-pixel text-[11px] text-zinc-400">Loading...</main>;
   }
-  if (state.joined.B) {
+  if (state.status === "team_a_won" || state.status === "team_b_won" || state.status === "draw") {
+    const result =
+      state.status === "draw" ? "It ended in a draw." : `${state.names[state.status === "team_a_won" ? "A" : "B"]} won.`;
     return (
-      <main className="flex-1 flex flex-col items-center justify-center gap-4">
-        <p className="font-pixel text-[11px] text-zinc-300">This battle already has both players.</p>
-        <Link href={`/battle/${id}`} className="font-pixel text-[10px] text-emerald-300 underline">
-          Watch it instead
-        </Link>
-      </main>
+      <BattleDeadEnd
+        title="This battle is over."
+        detail={result}
+        secondary={{ href: `/battle/${id}`, label: "See how it ended" }}
+      />
+    );
+  }
+  if (state.joined.B || seatTaken) {
+    return (
+      <BattleDeadEnd
+        title="This battle already has both players."
+        detail={seatTaken ? "Someone else took the seat just before you." : undefined}
+        secondary={{ href: `/battle/${id}`, label: "Watch it instead" }}
+      />
     );
   }
 

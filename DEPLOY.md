@@ -1,8 +1,9 @@
 # Deploying to Vercel + Turso
 
 Nothing in the app is tied to one machine: battle state, per-side tokens,
-and the turn lock all live in the database, and clients poll over plain
-HTTP, so it runs unchanged on serverless. The only production-specific
+and the turn lock all live in the database, and live updates are a
+server-sent event stream that reads the database rather than any in-memory
+bus, so it runs unchanged on serverless. The only production-specific
 pieces are the Turso database and four environment variables.
 
 ## 1. Create the database
@@ -60,6 +61,19 @@ these environment variables on the project:
 The two model-backed routes (`/api/battles/[id]/actions` and
 `/api/fighters`) declare `maxDuration = 60`, the Hobby-plan ceiling; a turn
 normally resolves in 2-6s.
+
+`/api/battles/[id]/stream` also declares `maxDuration = 60`. Each stream
+closes itself after 50s and the browser reconnects, so a battle tab open in
+the foreground keeps one function running. While it waits it costs a cheap
+query every 400ms. Hidden tabs drop the stream and fall back to polling.
+
+### Migrations to apply
+
+`20261128225840_general_feedback` (the general feedback table) is new:
+
+```sh
+MIGRATION=20261128225840_general_feedback TURSO_DB=chooseyourfighter npm run db:migrate:turso
+```
 
 ## 5. Play
 

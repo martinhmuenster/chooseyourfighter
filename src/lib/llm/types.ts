@@ -67,7 +67,17 @@ export type StatusTraits = {
 // The effects ride along so the referee can be told what the engine already
 // applies and leave those numbers alone.
 // `turnsRemaining` is null for a lingering condition, which has no timer.
-export type ActiveStatus = { name: string; turnsRemaining: number | null; effects: StatusEffectSpec[] };
+// `valence` and `clearChance` ride along for the player's condition card
+// (HpBox); the referee prompt renders conditions field by field and never
+// shows them.
+export type ActiveStatus = {
+  name: string;
+  turnsRemaining: number | null;
+  effects: StatusEffectSpec[];
+  valence: StatusValence;
+  // Percent chance per turn that a lingering condition wears off; 0 for timed.
+  clearChance: number;
+};
 
 // What one move does to the fighter it is used against. There is no heal:
 // a fighter never restores its enemy's HP, and leaving the field out of the

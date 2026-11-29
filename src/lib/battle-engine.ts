@@ -236,7 +236,12 @@ export async function getBattleState(battleId: string, options: StateOptions = {
     prisma.battleEventBatch.findMany({ where: { battleId }, orderBy: { id: "asc" } }),
   ]);
   const history = batchRows.map(
-    (row): EventBatch => ({ id: row.id, turnNumber: row.turnNumber, events: JSON.parse(row.eventsJson) as TurnEvent[] })
+    (row): EventBatch => ({
+      id: row.id,
+      turnNumber: row.turnNumber,
+      createdAt: row.createdAt.getTime(),
+      events: JSON.parse(row.eventsJson) as TurnEvent[],
+    })
   );
   const after = options.afterBatchId;
 
@@ -270,8 +275,23 @@ export async function getBattleState(battleId: string, options: StateOptions = {
     history,
     commented: await listOwnFeedback(battleId, you),
     latestBatchId: history[history.length - 1]?.id ?? 0,
+    serverTime: Date.now(),
     batches: after === undefined ? history : history.filter((b) => b.id > after),
   };
+}
+
+// A cheap fingerprint of everything a state view shows, for the live stream to
+// poll without building the whole view. Every change a viewer can see writes
+// the Battle row (bumping updatedAt), adds a batch, or (a first team drafted
+// in the lobby, which leaves the Battle row alone) adds fighters. Null if the
+// battle is gone.
+export async function getBattleVersion(battleId: string): Promise<string | null> {
+  const [battle, latest, fighters] = await Promise.all([
+    prisma.battle.findUnique({ where: { id: battleId }, select: { updatedAt: true } }),
+    prisma.battleEventBatch.findFirst({ where: { battleId }, orderBy: { id: "desc" }, select: { id: true } }),
+    prisma.battleFighter.count({ where: { battleId } }),
+  ]);
+  return battle ? `${battle.updatedAt.getTime()}:${latest?.id ?? 0}:${fighters}` : null;
 }
 
 async function recordBatch(battleId: string, turnNumber: number, events: TurnEvent[]): Promise<void> {
@@ -321,17 +341,26 @@ async function freeSwitch(battle: BattleWithFighters, side: Side, toSlot: number
 
 // A side's choice for the coming turn. Held until the other side has chosen
 // too (or, for an AI opponent, chosen on the spot), then the turn runs.
+//
+// `forTurn` is the turn number the client was looking at when it chose. A
+// choice made on a stale board (the turn resolved while the buttons were
+// still up) is refused rather than silently becoming next turn's move, and so
+// is a second choice for a turn this side has already chosen for.
 export async function submitAction(
   battleId: string,
   side: Side,
   action: BattleAction,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  options: { forTurn?: number } = {}
 ): Promise<BattleStateView> {
   const battle = await loadBattle(battleId);
   if (battle.status === "waiting_for_opponent") throw new BattleEngineError("not_started");
   if (battle.status !== "in_progress") throw new BattleEngineError("battle_over");
   if (controllerOf(battle, side) !== "human") throw new BattleEngineError("not_your_side");
   if (isResolving(battle)) throw new BattleEngineError("resolving");
+  if (options.forTurn !== undefined && options.forTurn !== battle.turnNumber) {
+    throw new BattleEngineError("stale_turn");
+  }
 
   const active = getActiveBattleFighter(battle, side);
   if (active.fainted) {
@@ -340,6 +369,9 @@ export async function submitAction(
     return getBattleState(battleId, { token: side === "A" ? battle.tokenA : battle.tokenB });
   }
 
+  if ((side === "A" ? battle.pendingActionA : battle.pendingActionB) != null) {
+    throw new BattleEngineError("already_chosen");
+  }
   if (action.type === "switch") assertValidSwitchTarget(battle, side, action.toSlot);
   if (action.type === "move" && !action.text.trim()) throw new BattleEngineError("invalid_action");
 

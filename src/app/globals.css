@@ -15,6 +15,19 @@ body {
   font-family: var(--font-pixel), monospace;
 }
 
+/* iOS Safari zooms the page in when a field under 16px is focused, and
+   does not zoom back out. On a touch screen every field is at least 16px.
+   Deliberately outside any @layer so it beats Tailwind's text-xs/text-sm
+   utilities (unlayered CSS wins over layered); desktop keeps the compact
+   sizes. Preferred over maximum-scale=1, which also blocks pinch-zoom. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
 /* A chunky, stepped border in the spirit of a Game Boy text box. */
 .pixel-panel {
   background: #18181b;

@@ -5,22 +5,34 @@ import type { BattleAction, BattleStateView, EventBatch, Side, TurnEvent } from 
 import { otherSide } from "@/lib/battle-types";
 import { api } from "@/lib/client/api";
 import { loadIdentity, type BattleIdentity } from "@/lib/client/battle-identity";
+import { readBattleStream } from "@/lib/client/battle-stream";
 
 // How long each beat of a turn is held on screen. Short enough not to drag,
 // long enough to read one line and watch a bar move.
 const BEAT_MS = 900;
 
-// How often a waiting client asks the server for news. A battle waiting on a
-// human choosing a move is idle most of the time, so this is deliberately
-// lazy, and lazier still when the tab is hidden.
+// News arrives over a server-sent event stream (see the stream route). These
+// are the fallback: how soon to poll after a stream fails (backing off on
+// repeated failures, up to the cap), and how often a hidden tab, which
+// holds no stream open, checks in.
 const POLL_MS = 2500;
+const POLL_MAX_MS = 10_000;
 const POLL_HIDDEN_MS = 6000;
+
+// In a two-player battle every viewer starts a fresh batch this long after
+// the server wrote it (in server time). The player whose action resolved
+// the turn has the batch in their own response at once; the other side's
+// stream needs up to one server check plus the round trip. Waiting a fixed
+// lead after the write puts both on the same beat at the same moment.
+const SYNC_LEAD_MS = 800;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A server response that still has beats to show: the batches are played
-// first, and only then does the settled state land.
-type Pending = { batches: EventBatch[]; state: BattleStateView };
+// first, and only then does the settled state land. `align` holds playback
+// to the shared start time (two-player battles only: against the AI there is
+// nobody to keep in step, so it would only add lag).
+type Pending = { batches: EventBatch[]; state: BattleStateView; align: boolean };
 
 export function useBattle(battleId: string) {
   const [identity, setIdentity] = useState<BattleIdentity | null>(null);
@@ -28,6 +40,9 @@ export function useBattle(battleId: string) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The battle does not exist (a stale link, or a database that was reseeded),
+  // as opposed to a load that merely failed.
+  const [notFound, setNotFound] = useState(false);
   // The beats of the batch currently being played back, revealed one at a time.
   const [playback, setPlayback] = useState<TurnEvent[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -49,6 +64,15 @@ export function useBattle(battleId: string) {
   const draining = useRef(false);
   // Bumped on unmount so a playback in flight stops writing state.
   const alive = useRef(true);
+  // serverTime of the newest view applied. A response built earlier than one
+  // already shown (a stream frame or poll that was in flight while this
+  // player's own action went through) must not put the old board back: that
+  // is what re-enabled the move buttons after a move had been chosen.
+  const newestView = useRef(0);
+  // Server clock minus this client's clock, from the latest response, so a
+  // batch's server timestamp can be read on the local clock. Off by the
+  // one-way latency, which every viewer shares roughly equally.
+  const serverOffset = useRef(0);
 
   useEffect(() => {
     alive.current = true;
@@ -62,6 +86,13 @@ export function useBattle(battleId: string) {
 
   const token = identity?.token ?? null;
 
+  // The turn number of the settled board, sent with every action so the
+  // server can refuse a choice made on a board that has since moved on.
+  const turnRef = useRef(0);
+  useEffect(() => {
+    if (state) turnRef.current = state.turnNumber;
+  }, [state]);
+
   const drain = useCallback(async () => {
     if (draining.current) return;
     draining.current = true;
@@ -70,6 +101,12 @@ export function useBattle(battleId: string) {
       while (queue.current.length) {
         const item = queue.current.shift()!;
         for (const batch of item.batches) {
+          if (item.align) {
+            const wait = batch.createdAt + SYNC_LEAD_MS - (Date.now() + serverOffset.current);
+            // Capped, so a skewed clock can never stall the board.
+            if (wait > 0) await sleep(Math.min(wait, SYNC_LEAD_MS));
+            if (!alive.current) return;
+          }
           setPlayback([]);
           setPlaybackTurn(batch.turnNumber);
           for (const event of batch.events) {
@@ -102,15 +139,19 @@ export function useBattle(battleId: string) {
   // from the player's own action.
   const ingest = useCallback(
     (next: BattleStateView) => {
+      if (typeof next.serverTime === "number") serverOffset.current = next.serverTime - Date.now();
       const fresh = next.batches.filter((b) => b.id > cursor.current);
       cursor.current = Math.max(cursor.current, next.latestBatchId, ...fresh.map((b) => b.id));
+      const stale = next.serverTime < newestView.current;
+      newestView.current = Math.max(newestView.current, next.serverTime);
       if (fresh.length === 0) {
+        if (stale) return;
         // Nothing to play. If a turn is mid-playback this response is stale
         // relative to what is queued, so leave the settled state alone.
         if (!draining.current) setState(next);
         return;
       }
-      queue.current.push({ batches: fresh, state: next });
+      queue.current.push({ batches: fresh, state: next, align: next.mode === "pvp" });
       void drain();
     },
     [drain]
@@ -122,6 +163,7 @@ export function useBattle(battleId: string) {
     if (!alive.current) return;
     if (!result.ok) {
       setError(result.error);
+      setNotFound(result.status === 404);
     } else {
       // History is not replayed on arrival: start from where the battle is.
       cursor.current = result.body.latestBatchId;
@@ -145,36 +187,68 @@ export function useBattle(battleId: string) {
     ingest(result.body);
   }, [battleId, token, ingest]);
 
-  // Poll while the battle can still change and nothing is being shown.
+  // Stay connected while the battle can still change. The stream stays open
+  // through playback and submits too: `ingest` queues whatever it brings and
+  // drops what it has already seen, so news is never held back waiting for
+  // an animation to finish. A hidden tab drops its stream and polls slowly;
+  // a failed stream falls back to a poll and retries with a backoff.
   const live = state != null && (state.status === "in_progress" || state.status === "waiting_for_opponent");
   useEffect(() => {
-    if (!live || isPlaying || isSubmitting) return;
-    let timer: ReturnType<typeof setTimeout>;
+    if (!live) return;
     let stopped = false;
-    const schedule = () => {
-      clearTimeout(timer);
-      timer = setTimeout(async () => {
-        await poll();
-        if (!stopped) schedule();
-      }, document.visibilityState === "visible" ? POLL_MS : POLL_HIDDEN_MS);
+    let current: AbortController | null = null;
+    let wake: (() => void) | null = null;
+    // A sleep that a visibility change cuts short.
+    const nap = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(done, ms);
+        function done() {
+          clearTimeout(timer);
+          wake = null;
+          resolve();
+        }
+        wake = done;
+      });
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") wake?.();
+      else current?.abort();
     };
-    // Coming back to the tab should show the latest state at once, not after
-    // the slow background interval runs out.
-    const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        void poll().then(() => {
-          if (!stopped) schedule();
-        });
+    document.addEventListener("visibilitychange", onVisibility);
+
+    void (async () => {
+      let failures = 0;
+      while (!stopped) {
+        if (document.visibilityState !== "visible") {
+          await nap(POLL_HIDDEN_MS);
+          if (!stopped) await poll();
+          continue;
+        }
+        current = new AbortController();
+        const outcome = await readBattleStream(
+          `/api/battles/${battleId}/stream?after=${cursor.current}`,
+          token,
+          ingest,
+          current.signal
+        );
+        current = null;
+        if (stopped) return;
+        if (outcome === "failed") {
+          failures++;
+          await poll();
+          await nap(Math.min(POLL_MS * failures, POLL_MAX_MS));
+        } else {
+          failures = 0;
+        }
       }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    schedule();
+    })();
+
     return () => {
       stopped = true;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      current?.abort();
+      wake?.();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [live, isPlaying, isSubmitting, poll]);
+  }, [live, battleId, token, ingest, poll]);
 
   const submit = useCallback(
     async (action: BattleAction) => {
@@ -183,17 +257,23 @@ export function useBattle(battleId: string) {
         return;
       }
       setIsSubmitting(true);
-      const result = await api<BattleStateView>(`/api/battles/${battleId}/actions`, { body: action, token });
+      const result = await api<BattleStateView>(`/api/battles/${battleId}/actions`, {
+        body: { ...action, forTurn: turnRef.current },
+        token,
+      });
       if (!alive.current) return;
       if (!result.ok) {
-        setError(result.status === 409 && result.error === "resolving" ? null : result.error);
+        const benign = result.status === 409 && ["resolving", "stale_turn", "already_chosen"].includes(result.error);
+        setError(benign ? null : result.error);
+        // The board this choice was made on is out of date: show the real one.
+        if (benign && result.error !== "resolving") void poll();
       } else {
         setError(null);
         ingest(result.body);
       }
       setIsSubmitting(false);
     },
-    [battleId, token, ingest]
+    [battleId, token, ingest, poll]
   );
 
   const submitMove = useCallback((text: string) => submit({ type: "move", text }), [submit]);
@@ -230,6 +310,7 @@ export function useBattle(battleId: string) {
     latestBeat: latestBeat ?? null,
     beatSerial,
     error,
+    notFound,
     mySide,
     theirSide,
     isSpectator,

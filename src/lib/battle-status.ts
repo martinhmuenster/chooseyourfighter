@@ -95,6 +95,8 @@ export function toActiveStatus(row: { turnsRemaining: number; status: StatusWith
     name: row.status.name,
     turnsRemaining: persistenceOf(row.status) === "lingering" ? null : row.turnsRemaining,
     effects: toEffectSpecs(row.status.effects),
+    valence: row.status.valence === "boon" ? "boon" : "bane",
+    clearChance: persistenceOf(row.status) === "lingering" ? row.status.clearChance : 0,
   };
 }
 

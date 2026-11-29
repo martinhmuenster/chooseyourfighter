@@ -122,8 +122,11 @@ export function ActionPanel({
                 ? "You win!"
                 : `${state.names[theirSide]} wins. Better luck next time.`}
         </Prompt>
-        <Link href="/" className={`${button} w-fit`}>
-          Back to the draft
+        <Link
+          href="/"
+          className="w-fit font-pixel text-[10px] border-2 border-emerald-300 bg-emerald-700 px-4 py-2.5 text-white transition hover:bg-emerald-600 active:translate-y-px"
+        >
+          Start a new battle
         </Link>
       </div>
     );

@@ -4,7 +4,7 @@ import { MOVE_TRAITS_MODEL, MOVE_TRAITS_SYSTEM_PROMPT } from "./move-traits-conf
 import { callTool, clampInt, optionalString } from "./tool-call";
 import { isDev } from "../utils";
 
-const MAX_TOKENS = 128;
+const MAX_TOKENS = 256;
 
 const BASE_PROPERTIES = {
   criticalHitRate: {

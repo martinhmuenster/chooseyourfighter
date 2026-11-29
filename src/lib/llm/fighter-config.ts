@@ -1,6 +1,6 @@
 import { STARTER_MOVE_COUNT } from "../constants";
 
-export const FIGHTER_PROFILE_MODEL = "claude-haiku-4-5";
+export const FIGHTER_PROFILE_MODEL = "claude-haiku-5-5";
 
 export const FIGHTER_PROFILE_SYSTEM_PROMPT = `You create the profile of a fighter in a battle game: two baseline combat stats, one representative emoji, and ${STARTER_MOVE_COUNT} starting moves. The fighter is arbitrary free text — an animal, an object, a person, a brand, a fictional character, an abstract concept. All of those are valid.
 

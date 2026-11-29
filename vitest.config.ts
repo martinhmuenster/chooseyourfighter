@@ -8,6 +8,6 @@ export default defineConfig({
     // execution sequential and in a single process.
     fileParallelism: false,
     pool: "threads",
-    poolOptions: { threads: { singleThread: true } },
+    maxWorkers: 1,
   },
 });

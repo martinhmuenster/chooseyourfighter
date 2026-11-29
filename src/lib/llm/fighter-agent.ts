@@ -4,7 +4,7 @@ import { FIGHTER_PROFILE_MODEL, FIGHTER_PROFILE_SYSTEM_PROMPT } from "./fighter-
 import { callTool, clampInt } from "./tool-call";
 import { MIN_FIGHTER_HP, STARTER_MOVE_COUNT } from "../constants";
 
-const MAX_TOKENS = 192;
+const MAX_TOKENS = 320;
 
 const TOOL: Anthropic.Tool = {
   name: "set_fighter_profile",

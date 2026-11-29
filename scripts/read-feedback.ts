@@ -1,4 +1,5 @@
-// Prints every player comment newest first, each with the referee's input and
+// Prints general feedback (not tied to a beat) and then every per-beat comment
+// newest first, each with the referee's input and
 // answer for that turn. This is the read side of the feedback loop: a comment
 // alone is an anecdote, a comment next to the judgment that caused it is a
 // case you can act on — and, since the context is stored in the exact shape
@@ -6,6 +7,7 @@
 //
 //   npx ts-node --compiler-options '{"module":"CommonJS"}' scripts/read-feedback.ts [limit]
 import { listFeedbackWithContext } from "../src/lib/battle-feedback";
+import { listGeneralFeedback } from "../src/lib/general-feedback";
 import { describeEffects } from "../src/lib/status-effects";
 import type { TurnResolutionContext, TurnResolutionSide } from "../src/lib/llm";
 
@@ -36,11 +38,22 @@ function describeContext(context: TurnResolutionContext): string {
 
 async function main() {
   const limit = Number(process.argv[2]) || 100;
-  const rows = await listFeedbackWithContext(limit);
-  if (rows.length === 0) {
+  const [general, rows] = await Promise.all([listGeneralFeedback(limit), listFeedbackWithContext(limit)]);
+  if (rows.length === 0 && general.length === 0) {
     console.log("No feedback yet.");
     return;
   }
+
+  if (general.length) console.log("General feedback:");
+  for (const row of general) {
+    const where = row.battleId
+      ? `battle ${row.battleId}, turn ${row.turnNumber}, ${row.side ? `side ${row.side}` : "a spectator"}`
+      : row.page;
+    console.log(`\n  g${row.id}  ${row.createdAt.toISOString().slice(0, 16).replace("T", " ")}  ${where}`);
+    console.log(`  says  "${row.comment}"`);
+  }
+  if (general.length) console.log(`\n${general.length} general comment${general.length === 1 ? "" : "s"}.`);
+  if (rows.length) console.log(general.length ? "\nOn the log:" : "On the log:");
 
   for (const row of rows) {
     const who = row.side ? `side ${row.side}` : "a spectator";
@@ -56,7 +69,7 @@ async function main() {
     console.log(describeContext(row.context));
     console.log(`  answered ${JSON.stringify(row.outcome)}`);
   }
-  console.log(`\n${rows.length} comment${rows.length === 1 ? "" : "s"}.`);
+  if (rows.length) console.log(`\n${rows.length} comment${rows.length === 1 ? "" : "s"} on the log.`);
 }
 
 main()

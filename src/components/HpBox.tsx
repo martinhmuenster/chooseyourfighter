@@ -1,5 +1,9 @@
+"use client";
+
+import { useState } from "react";
 import type { FighterSlotView } from "@/lib/battle-types";
 import { describeEffects } from "@/lib/status-effects";
+import { StatusCard } from "./StatusCard";
 
 function barColor(percent: number): string {
   if (percent > 50) return "#4ade80";
@@ -8,9 +12,14 @@ function barColor(percent: number): string {
 }
 
 // The Showdown-style status box that floats beside a fighter: name, a chunky
-// HP bar, and condition chips.
+// HP bar, and condition chips. Tapping a chip opens its condition card.
 export function HpBox({ fighter, align }: { fighter: FighterSlotView; align: "left" | "right" }) {
   const percent = Math.max(0, Math.min(100, fighter.hpPercent));
+  // Held by name and looked up each render, so the card's turn count stays
+  // live during playback and it closes itself when the condition ends or the
+  // fighter switches out.
+  const [openName, setOpenName] = useState<string | null>(null);
+  const openStatus = fighter.statuses.find((s) => s.name === openName) ?? null;
   return (
     <div
       className={`pixel-panel px-2 py-1.5 min-w-[150px] max-w-[190px] sm:px-3 sm:py-2 sm:min-w-[180px] sm:max-w-[240px] ${align === "right" ? "text-right" : ""}`}
@@ -34,22 +43,30 @@ export function HpBox({ fighter, align }: { fighter: FighterSlotView; align: "le
           {fighter.statuses.map((s) => {
             const fx = describeEffects(s.effects);
             return (
-              <span
+              <button
+                type="button"
                 key={s.name}
+                onClick={() => setOpenName(s.name)}
+                aria-haspopup="dialog"
                 title={`${s.name} — ${
                   s.turnsRemaining === null
                     ? "lingers until cured"
                     : `${s.turnsRemaining} turn${s.turnsRemaining === 1 ? "" : "s"} left`
                 }${fx ? `; ${fx}` : ""}`}
-                className="border border-amber-500/70 bg-amber-950/70 px-1 text-[8px] leading-tight text-amber-200 truncate max-w-full sm:text-[9px]"
+                className={`border px-1 text-[8px] leading-tight truncate max-w-full cursor-pointer underline decoration-dotted underline-offset-2 sm:text-[9px] ${
+                  s.valence === "boon"
+                    ? "border-emerald-500/70 bg-emerald-950/70 text-emerald-200 hover:bg-emerald-900"
+                    : "border-amber-500/70 bg-amber-950/70 text-amber-200 hover:bg-amber-900"
+                }`}
               >
                 {s.name}
                 {s.turnsRemaining === null ? "" : ` ${s.turnsRemaining}`}
-              </span>
+              </button>
             );
           })}
         </div>
       )}
+      {openStatus && <StatusCard status={openStatus} fighterName={fighter.name} onClose={() => setOpenName(null)} />}
     </div>
   );
 }

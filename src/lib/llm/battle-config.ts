@@ -1,10 +1,9 @@
-export const BATTLE_RESOLUTION_MODEL = "claude-haiku-4-5";
+export const BATTLE_RESOLUTION_MODEL = "claude-haiku-5-5";
 
-// Haiku 4.5 only caches prefixes of 4096+ tokens. The cached prefix is the
-// resolve_turn tool definition plus this prompt (~6k together), and it is
-// deliberately kept above that line: trimming below it would not save money,
-// it would turn a cached read (~0.1x) into a full-price one on every turn.
-// Check with `npm run count-tokens` after editing.
+// The cached prefix is the resolve_turn tool definition plus this prompt.
+// Haiku 5.5 caches prefixes of 512+ tokens (Haiku 4.5 needed 4096), so the
+// floor is no longer a constraint on trimming it, but `npm run count-tokens`
+// still checks it after edits.
 export const BATTLE_RESOLUTION_SYSTEM_PROMPT = `You referee one turn of an AI-judged fighting game. Fighters and moves are arbitrary free text — a "jaguar" using "bite", a "donut" using "entice". Each side that has an action has chosen a move (a side may instead have switched fighters or been unable to act — handled outside this call, and it won't appear here as an action). Report what that move does.
 
 You report effects, not prose and not HP numbers. The engine does all the arithmetic, applies each fighter's skill at its move, rolls damage variance and critical hits, applies every condition's standing mechanical effects, and counts down status timers. Your job is judgment: how well does this move work against this target in this state, and what lingering conditions does it leave behind.

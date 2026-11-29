@@ -27,8 +27,8 @@ const SCENARIOS: { label: string; context: TurnResolutionContext }[] = [
       turnNumber: 3,
       environment: null,
       firstMover: "A",
-      sideA: side("jaguar", "colossal swing", [{ name: "fatigued", turnsRemaining: 1, effects: [{ kind: "attack_modifier", magnitude: -25 }] }]),
-      sideB: side("donut", "thunderbolt", [{ name: "soaked", turnsRemaining: 2, effects: [{ kind: "defense_modifier", magnitude: -15 }] }]),
+      sideA: side("jaguar", "colossal swing", [{ name: "fatigued", turnsRemaining: 1, effects: [{ kind: "attack_modifier", magnitude: -25 }], valence: "bane", clearChance: 0 }]),
+      sideB: side("donut", "thunderbolt", [{ name: "soaked", turnsRemaining: 2, effects: [{ kind: "defense_modifier", magnitude: -15 }], valence: "bane", clearChance: 0 }]),
     },
   },
   {

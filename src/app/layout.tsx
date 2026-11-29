@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Press_Start_2P } from "next/font/google";
 import "./globals.css";
+import { FloatingFeedback } from "@/components/FeedbackButton";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -35,7 +36,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${geistSans.variable} ${pixel.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100">{children}</body>
+      <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100">
+        {children}
+        <FloatingFeedback />
+      </body>
     </html>
   );
 }

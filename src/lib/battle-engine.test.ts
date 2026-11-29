@@ -1,21 +1,23 @@
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Fighter } from "@prisma/client";
 import { prisma } from "./db";
 import {
   BattleEngineError,
   createBattle,
   getBattleState,
+  getBattleVersion,
   joinBattle,
   submitAction,
   submitTeam,
   submitTurnAction,
   type BattleStateView,
 } from "./battle-engine";
-import { applyDamageVariance, computeTurnOrder, resolveAttackDamage } from "./battle-damage";
+import { applyDamageVariance, computeTurnOrder, MAXHP_REFERENCE_CAPABILITY, resolveAttackDamage } from "./battle-damage";
 import { MAX_CAPABILITY } from "./battle-status";
 import type { StatusEffectSpec } from "./status-effects";
 import { TEAM_SIZE } from "./constants";
 import { addFeedback, listFeedbackWithContext } from "./battle-feedback";
+import { addGeneralFeedback } from "./general-feedback";
 import { MockLLM } from "./llm/mock";
 import type { LlmResult, TurnActionOutcome, TurnResolutionResult } from "./llm/types";
 
@@ -120,6 +122,24 @@ async function aiBattle(teamA: Fighter[], teamB: Fighter[], goofyMode = false) {
 
 const allEvents = (state: BattleStateView) => state.batches.flatMap((b) => b.events);
 
+// Pin every move's capability to the reference value unless a test says
+// otherwise (mockMoveStats). The mock provider hashes the fighter and move
+// names into a capability, and fighter names carry a per-run id, so it is
+// effectively random; since 2026-11-28 a maxHp hit on the opponent scales by
+// capability / MAXHP_REFERENCE_CAPABILITY, so an unpinned "1% of max HP" jab
+// or LETHAL blow would sometimes round to nothing. At the reference value
+// those hits are exactly the fixed amounts the tests were written against.
+beforeEach(() => {
+  vi.spyOn(MockLLM.prototype, "judgeMoveCapability").mockResolvedValue({
+    ok: true,
+    data: { capability: MAXHP_REFERENCE_CAPABILITY },
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 afterAll(async () => {
   await prisma.battleLogEntry.deleteMany({ where: { actorBattleFighter: { fighter: { id: { in: createdFighterIds } } } } });
   await prisma.battleFeedback.deleteMany({ where: { battle: { fighters: { some: { fighterId: { in: createdFighterIds } } } } } });
@@ -130,6 +150,7 @@ afterAll(async () => {
   await prisma.fighterMove.deleteMany({ where: { fighterId: { in: createdFighterIds } } });
   await prisma.fighter.deleteMany({ where: { id: { in: createdFighterIds } } });
   await prisma.status.deleteMany({ where: { name: { contains: String(RUN_ID) } } });
+  await prisma.generalFeedback.deleteMany({ where: { comment: { contains: String(RUN_ID) } } });
 });
 
 describe("computeTurnOrder", () => {
@@ -211,8 +232,8 @@ describe("battle-engine", () => {
     );
 
     const cap = { capability: 50, maxHp: 100, damageDealt: 0 };
-    const rawA = resolveAttackDamage({ percent: 20, of: "capability" }, cap);
-    const rawB = resolveAttackDamage({ percent: 50, of: "capability" }, cap);
+    const rawA = resolveAttackDamage({ percent: 20, of: "capability" }, cap, "opponent");
+    const rawB = resolveAttackDamage({ percent: 50, of: "capability" }, cap, "opponent");
     const expectedA = applyDamageVariance(rawA, 0, cyclingRng([0.9999, 0.25, 0.9999])).damage;
     const expectedB = applyDamageVariance(rawB, 0, cyclingRng([0.9999, 0.25, 0.9999])).damage;
     expect(state.sideB.fighters[0].currentHp).toBe(100 - expectedA);
@@ -340,7 +361,7 @@ describe("battle-engine", () => {
     // A status applied on turn 1 is active from turn 2 onward, and reaches the
     // referee with the numbers the engine applies for it.
     expect(context.sideB.fighter.statuses).toEqual([
-      { name: S("drowsy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }] },
+      { name: S("drowsy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }], valence: "bane", clearChance: 0 },
     ]);
     expect(context.sideA.fighter.statuses).toEqual([]);
     // Speed and HP are deliberately not part of what the referee sees.
@@ -368,7 +389,7 @@ describe("battle-engine", () => {
     const applied = events.find((e) => e.kind === "status_applied");
     expect(applied?.target).toBe("B");
     expect(applied?.statuses?.B).toEqual([
-      { name: S("groggy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }] },
+      { name: S("groggy"), turnsRemaining: 3, effects: [{ kind: "attack_modifier", magnitude: -20 }], valence: "bane", clearChance: 0 },
     ]);
     expect(applied?.statuses?.A).toEqual([]);
     // ...and every other beat leaves the lists alone.
@@ -457,6 +478,80 @@ describe("battle-engine", () => {
     statusSpy.mockRestore();
     ableSpy.mockRestore();
     spy.mockRestore();
+  });
+
+  it("scales a maxHp heal by capability, and fizzles one the fighter has no command of", async () => {
+    const teamA = await makeTeam("healcap-a", 100, 60);
+    const teamB = await makeTeam("healcap-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    await prisma.battleFighter.updateMany({ where: { battleId: battle.id, side: "A", slot: 0 }, data: { currentHp: 50 } });
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: null, statusAdded: [], statusRemoved: [] },
+        self: { damage: null, heal: { percent: 35, of: "maxHp" }, statusAdded: [], statusRemoved: [] },
+      },
+      sideB: null,
+    });
+
+    // Capability 0: the heal rounds to nothing, so the move fizzles.
+    const noRoute = mockMoveStats(0);
+    const fizzled = await submitTurnAction(battle.id, { type: "move", text: "supply drop" });
+    expect(allEvents(fizzled).filter((e) => e.side === "A").map((e) => e.kind)).toContain("fizzled");
+    expect(fizzled.sideA.fighters[0].currentHp).toBe(50);
+    noRoute.mockRestore();
+
+    // At the reference capability the referee's 35% lands in full.
+    const typical = mockMoveStats(MAXHP_REFERENCE_CAPABILITY);
+    const healed = await submitTurnAction(battle.id, { type: "move", text: "supply crate" });
+    expect(healed.sideA.fighters[0].currentHp).toBe(85);
+    typical.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("scales a maxHp hit on the opponent by capability, and fizzles one the fighter has no command of", async () => {
+    const teamA = await makeTeam("hpcut-a", 100, 60);
+    const teamB = await makeTeam("hpcut-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const spy = mockReferee({ sideA: attack(40, "maxHp"), sideB: null });
+
+    const noRoute = mockMoveStats(0);
+    const fizzled = await submitTurnAction(battle.id, { type: "move", text: "halving curse" });
+    expect(allEvents(fizzled).filter((e) => e.side === "A").map((e) => e.kind)).toContain("fizzled");
+    expect(fizzled.sideB.fighters[0].currentHp).toBe(100);
+    noRoute.mockRestore();
+
+    const typical = mockMoveStats(MAXHP_REFERENCE_CAPABILITY);
+    const landed = await submitTurnAction(battle.id, { type: "move", text: "quartering curse" });
+    // 40% of 100 at the reference capability, then the usual variance roll.
+    const dealt = 100 - landed.sideB.fighters[0].currentHp;
+    expect(dealt).toBeGreaterThanOrEqual(Math.round(40 * 0.6));
+    expect(dealt).toBeLessThanOrEqual(Math.round(40 * 1.05));
+    typical.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("shows the client a condition's valence and, for a lingering one, its chance to wear off", async () => {
+    const teamA = await makeTeam("card-a", 100, 60);
+    const teamB = await makeTeam("card-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const capSpy = mockMoveStats(MAX_CAPABILITY);
+    const statusSpy = mockStatusTraits(20, "boon", [{ kind: "heal_over_time", magnitude: 5 }]);
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: null, statusAdded: [], statusRemoved: [] },
+        self: { damage: null, heal: null, statusAdded: [{ name: S("rooted"), duration: 3 }], statusRemoved: [] },
+      },
+      sideB: null,
+    });
+
+    const state = await submitTurnAction(battle.id, { type: "move", text: "take root" });
+    expect(state.sideA.fighters[0].statuses).toEqual([
+      { name: S("rooted"), turnsRemaining: null, effects: [{ kind: "heal_over_time", magnitude: 5 }], valence: "boon", clearChance: 20 },
+    ]);
+
+    spy.mockRestore();
+    statusSpy.mockRestore();
+    capSpy.mockRestore();
   });
 
   it("does not fizzle a move the referee gave nothing to achieve: a pure cost still costs", async () => {
@@ -560,7 +655,7 @@ describe("status lifecycle", () => {
     // the end of turn 2. A lingering one is still there on turn 5, ticking.
     let state = await submitTurnAction(battle.id, { type: "move", text: "venom" });
     expect(state.sideB.fighters[0].statuses).toEqual([
-      { name: S("venom"), turnsRemaining: null, effects: [{ kind: "damage_over_time", magnitude: 5 }] },
+      { name: S("venom"), turnsRemaining: null, effects: [{ kind: "damage_over_time", magnitude: 5 }], valence: "bane", clearChance: 0 },
     ]);
     spy.mockResolvedValue({ ok: true, data: { sideA: attack(1, "maxHp"), sideB: attack(1, "maxHp") } });
     for (let turn = 2; turn <= 5; turn++) {
@@ -675,7 +770,7 @@ describe("status lifecycle", () => {
     });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "leech seed" }, cyclingRng([0.9999, 0.25, 0.9999]));
-    const raw = resolveAttackDamage({ percent: 100, of: "capability" }, { capability: 50, maxHp: 100, damageDealt: 0 });
+    const raw = resolveAttackDamage({ percent: 100, of: "capability" }, { capability: 50, maxHp: 100, damageDealt: 0 }, "opponent");
     const dealt = applyDamageVariance(raw, 0, cyclingRng([0.9999, 0.25, 0.9999])).damage;
 
     expect(state.sideB.fighters[0].currentHp).toBe(100 - dealt);
@@ -729,7 +824,7 @@ describe("mechanical status effects", () => {
     expect(tick?.activeHp.B).toBe(27);
     // The landing turn is not one of its counted turns, so it is still whole.
     expect(t1.sideB.fighters[0].statuses).toEqual([
-      { name: S("smoulder"), turnsRemaining: 3, effects: [{ kind: "damage_over_time", magnitude: 10 }] },
+      { name: S("smoulder"), turnsRemaining: 3, effects: [{ kind: "damage_over_time", magnitude: 10 }], valence: "bane", clearChance: 0 },
     ]);
 
     // Turn 2: refreshed by the same move, it burns again and now counts down.
@@ -1159,7 +1254,7 @@ describe("feedback", () => {
     const withContext = (await listFeedbackWithContext(20)).find((f) => f.battleId === battle.id && f.side === "B");
     expect(withContext?.comment).toBe("too much");
     expect(withContext?.context?.sideA.action?.capability).toBe(60);
-    expect(withContext?.model).toBe("claude-haiku-4-5");
+    expect(withContext?.model).toBe("claude-haiku-5-5");
 
     capSpy.mockRestore();
     spy.mockRestore();
@@ -1472,5 +1567,122 @@ describe("turn events", () => {
 
     spy.mockRestore();
     capSpy.mockRestore();
+  });
+});
+
+describe("live stream fingerprint", () => {
+  // updatedAt has millisecond resolution; a beat between writes keeps two
+  // steps of a fast test from landing in the same millisecond.
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it("changes on every step a viewer can see, and only then", async () => {
+    const teamA = await makeTeam("ver-a", 100, 60);
+    const teamB = await makeTeam("ver-b", 100, 40);
+    const { battle } = await createBattle({ mode: "pvp", nameA: "Ada" });
+    const seen = new Set<string>();
+    const step = async () => {
+      await tick();
+      const version = await getBattleVersion(battle.id);
+      expect(version).not.toBeNull();
+      expect(seen.has(version!)).toBe(false);
+      seen.add(version!);
+    };
+
+    await step(); // created
+    expect(await getBattleVersion(battle.id)).toBe([...seen][0]); // idle: unchanged
+    await joinBattle(battle.id, { nameB: "Bob" });
+    await step();
+    // The first team only writes fighter rows, not the Battle row.
+    await submitTeam(battle.id, "A", ids(teamA));
+    await step();
+    await submitTeam(battle.id, "B", ids(teamB));
+    await step();
+
+    const capSpy = mockMoveStats(50);
+    const spy = mockReferee({ sideA: attack(10), sideB: attack(10) });
+    await submitAction(battle.id, "A", { type: "move", text: "jab" });
+    await step(); // A's choice is pending
+    await submitAction(battle.id, "B", { type: "move", text: "poke" });
+    await step(); // the turn resolved
+    capSpy.mockRestore();
+    spy.mockRestore();
+
+    expect(await getBattleVersion("no-such-battle")).toBeNull();
+  });
+
+  it("stamps each batch with its server time so viewers can start it together", async () => {
+    const teamA = await makeTeam("ver-time-a", 100, 60);
+    const teamB = await makeTeam("ver-time-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const capSpy = mockMoveStats(50);
+    const spy = mockReferee({ sideA: attack(10), sideB: attack(10) });
+    const before = Date.now();
+    const state = await submitTurnAction(battle.id, { type: "move", text: "jab" });
+    expect(state.batches.length).toBeGreaterThan(0);
+    for (const batch of state.batches) {
+      expect(batch.createdAt).toBeGreaterThanOrEqual(before - 1000);
+      expect(batch.createdAt).toBeLessThanOrEqual(state.serverTime);
+    }
+    capSpy.mockRestore();
+    spy.mockRestore();
+  });
+});
+
+describe("general feedback", () => {
+  it("records where it was sent from, and the battle's turn when it came from one", async () => {
+    const teamA = await makeTeam("gfb-a", 100, 60);
+    const teamB = await makeTeam("gfb-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+
+    const tag = `gfb-${RUN_ID}`;
+    expect(await addGeneralFeedback({ comment: `  ${tag} love it  `, page: "/", battleId: null, side: null })).toEqual({ ok: true });
+    expect(
+      await addGeneralFeedback({ comment: `${tag} too slow`, page: `/battle/${battle.id}`, battleId: battle.id, side: "A" })
+    ).toEqual({ ok: true });
+    // A battle id that names nothing is dropped, and its side with it.
+    await addGeneralFeedback({ comment: `${tag} ghost`, page: "/battle/nope", battleId: "nope", side: "B" });
+    expect(await addGeneralFeedback({ comment: "   ", page: "/", battleId: null, side: null })).toEqual({
+      ok: false,
+      reason: "empty_comment",
+    });
+
+    const rows = await prisma.generalFeedback.findMany({ where: { comment: { contains: tag } }, orderBy: { id: "asc" } });
+    expect(rows.map((r) => [r.comment, r.battleId, r.side, r.turnNumber])).toEqual([
+      [`${tag} love it`, null, null, null],
+      [`${tag} too slow`, battle.id, "A", 0],
+      [`${tag} ghost`, null, null, null],
+    ]);
+  });
+});
+
+describe("stale choices", () => {
+  it("refuses a second choice for the same turn, and a choice made on a board that has moved on", async () => {
+    const teamA = await makeTeam("stale-a", 100, 60);
+    const teamB = await makeTeam("stale-b", 100, 40);
+    const { battle } = await createBattle({ teamA: ids(teamA), mode: "pvp" });
+    await joinBattle(battle.id, { teamB: ids(teamB) });
+    const capSpy = mockMoveStats(50);
+    const spy = mockReferee({ sideA: attack(10), sideB: attack(10) });
+
+    await submitAction(battle.id, "A", { type: "move", text: "jab" }, Math.random, { forTurn: 0 });
+    // The buttons came back up (a stale view) and A picked again: refused,
+    // and A's first choice stands.
+    await expect(
+      submitAction(battle.id, "A", { type: "move", text: "uppercut" }, Math.random, { forTurn: 0 })
+    ).rejects.toMatchObject({ code: "already_chosen" } satisfies Partial<BattleEngineError>);
+
+    await submitAction(battle.id, "B", { type: "move", text: "poke" }, Math.random, { forTurn: 0 });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0].sideA.action?.moveText).toBe("jab");
+
+    // The turn resolved; a click from a board still showing turn 0 must not
+    // become turn 1's move.
+    await expect(
+      submitAction(battle.id, "A", { type: "move", text: "uppercut" }, Math.random, { forTurn: 0 })
+    ).rejects.toMatchObject({ code: "stale_turn" } satisfies Partial<BattleEngineError>);
+    expect((await getBattleState(battle.id)).pending).toEqual({ A: false, B: false });
+
+    capSpy.mockRestore();
+    spy.mockRestore();
   });
 });
