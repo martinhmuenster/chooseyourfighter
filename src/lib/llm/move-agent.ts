@@ -8,7 +8,7 @@ import {
 import { callTool, clampInt, optionalString } from "./tool-call";
 import { isDev } from "../utils";
 
-const MAX_TOKENS = 128;
+const MAX_TOKENS = 256;
 
 const CAPABILITY_PROPERTY = {
   type: "integer" as const,

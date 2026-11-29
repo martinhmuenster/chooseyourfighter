@@ -1,4 +1,4 @@
-export const MOVE_CAPABILITY_MODEL = "claude-haiku-4-5";
+export const MOVE_CAPABILITY_MODEL = "claude-haiku-5-5";
 
 export const MOVE_CAPABILITY_SYSTEM_PROMPT = `Given a fighter's identity and baseline stats, judge how capable this specific fighter is at executing a specific move.
 

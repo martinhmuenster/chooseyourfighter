@@ -1,4 +1,4 @@
-export const STATUS_TRAITS_MODEL = "claude-haiku-4-5";
+export const STATUS_TRAITS_MODEL = "claude-haiku-5-5";
 
 export const STATUS_TRAITS_SYSTEM_PROMPT = `Define a condition that can be inflicted on a fighter in a battle game. Conditions are arbitrary free text — "asleep", "burning", "muscles tired", "claws sharpened", "seeded", "hopelessly in love".
 

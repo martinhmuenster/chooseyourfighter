@@ -1,4 +1,4 @@
-export const MOVE_TRAITS_MODEL = "claude-haiku-4-5";
+export const MOVE_TRAITS_MODEL = "claude-haiku-5-5";
 
 export const MOVE_TRAITS_SYSTEM_PROMPT = `Rate two intrinsic properties of a move in a battle game. Moves are arbitrary free text — "bite", "sleep powder", "nuclear diarrhea", "recite tax law".
 

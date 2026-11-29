@@ -16,7 +16,7 @@ import { BATTLE_RESOLUTION_MODEL, BATTLE_RESOLUTION_SYSTEM_PROMPT } from "./batt
 import { callTool, clampInt, optionalString } from "./tool-call";
 import { describeEffects } from "../status-effects";
 
-const MAX_TOKENS = 700;
+const MAX_TOKENS = 1024;
 
 const MAGNITUDE_SCHEMA = {
   type: "object" as const,

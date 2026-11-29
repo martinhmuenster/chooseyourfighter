@@ -5,10 +5,13 @@ import type { LlmResult } from "./types";
 // prompt, one user line, one tool the model is forced to call, and the tool's
 // input is the answer. This is that request, once.
 //
-// Tools are not marked `strict`. Haiku 4.5's strict mode rejects `minimum` /
-// `maximum` on integer properties, and those bounds are worth more as a hint
-// to the model than the schema guarantee is to us: every number is clamped
-// on the way in regardless.
+// Tools are not marked `strict`. Strict mode rejected `minimum` / `maximum`
+// on integer properties when this was written (Haiku 4.5), and those bounds
+// are worth more as a hint to the model than the schema guarantee is to us:
+// every number is clamped on the way in regardless.
+//
+// The forced `tool_choice` is deliberate on Haiku 5.5 too: a forced call
+// skips thinking, so the answer arrives as fast as it did on Haiku 4.5.
 export type ToolCallOptions = {
   model: string;
   maxTokens: number;
@@ -44,6 +47,9 @@ export async function callTool(
     messages: [{ role: "user", content: options.user }],
   });
 
+  // Haiku 5.5 runs safety classifiers that can decline a request outright
+  // (HTTP 200, no tool call). Name it, so the log says why the fallback ran.
+  if (response.stop_reason === "refusal") return { ok: false, reason: "refusal" };
   const toolUse = response.content.find((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
   if (!toolUse) return { ok: false, reason: "no_tool_call" };
   const input = toolUse.input;

@@ -5,7 +5,7 @@ import { callTool, clampInt, optionalString } from "./tool-call";
 import { STATUS_EFFECT_KINDS, sanitizeStatusEffects } from "../status-effects";
 import { isDev } from "../utils";
 
-const MAX_TOKENS = 256;
+const MAX_TOKENS = 384;
 
 const BASE_PROPERTIES = {
   persistence: {

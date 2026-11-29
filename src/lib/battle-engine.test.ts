@@ -1159,7 +1159,7 @@ describe("feedback", () => {
     const withContext = (await listFeedbackWithContext(20)).find((f) => f.battleId === battle.id && f.side === "B");
     expect(withContext?.comment).toBe("too much");
     expect(withContext?.context?.sideA.action?.capability).toBe(60);
-    expect(withContext?.model).toBe("claude-haiku-4-5");
+    expect(withContext?.model).toBe("claude-haiku-5-5");
 
     capSpy.mockRestore();
     spy.mockRestore();

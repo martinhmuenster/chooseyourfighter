@@ -1,5 +1,5 @@
 // Reports the token count of every prompt, and flags the referee's if its
-// cacheable prefix has slipped below Haiku 4.5's 4096-token prompt-cache
+// cacheable prefix has slipped below Haiku 5.5's 512-token prompt-cache
 // minimum — below that line the prompt silently stops caching and every turn
 // pays full price. The prefix the cache sees is tools + system (in that
 // order), so the referee is counted with its tool definition.
@@ -16,7 +16,7 @@ import { MOVE_CAPABILITY_MODEL, MOVE_CAPABILITY_SYSTEM_PROMPT } from "../src/lib
 import { MOVE_TRAITS_MODEL, MOVE_TRAITS_SYSTEM_PROMPT } from "../src/lib/llm/move-traits-config";
 import { STATUS_TRAITS_MODEL, STATUS_TRAITS_SYSTEM_PROMPT } from "../src/lib/llm/status-config";
 
-const HAIKU_CACHE_MINIMUM = 4096;
+const HAIKU_CACHE_MINIMUM = 512;
 
 const PROMPTS: { name: string; model: string; text: string; tools?: Anthropic.Tool[]; cached: boolean }[] = [
   {
