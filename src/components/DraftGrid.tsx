@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { FighterCard } from "./FighterCard";
-import { DRAFT_GRID_SIZE, TEAM_SIZE } from "@/lib/constants";
+import { DRAFT_GRID_SIZE, DRAFT_GRID_SIZE_MOBILE, TEAM_SIZE } from "@/lib/constants";
 import { api } from "@/lib/client/api";
 
 import type { PoolFighter } from "./FighterCard";
@@ -109,15 +109,23 @@ export function DraftGrid({
         </button>
       </div>
       <div className="grid w-full grid-cols-3 gap-2 sm:w-auto sm:grid-cols-6 sm:gap-3">
-        {pool.map((fighter) => (
-          <FighterCard
-            key={fighter.id}
-            fighter={fighter}
-            selected={selected.includes(fighter.id)}
-            pickNumber={pick(fighter.id)}
-            onClick={() => toggle(fighter.id)}
-          />
-        ))}
+        {pool.map((fighter, i) => {
+          const isSelected = selected.includes(fighter.id);
+          // Past the phone cut-off a tile is hidden below sm, unless it is
+          // picked: a choice never vanishes. `contents` keeps the wrapper out
+          // of the grid's layout.
+          const phoneHidden = i >= DRAFT_GRID_SIZE_MOBILE && !isSelected;
+          return (
+            <div key={fighter.id} className={phoneHidden ? "hidden sm:contents" : "contents"}>
+              <FighterCard
+                fighter={fighter}
+                selected={isSelected}
+                pickNumber={pick(fighter.id)}
+                onClick={() => toggle(fighter.id)}
+              />
+            </div>
+          );
+        })}
       </div>
 
       <form onSubmit={addCustomFighter} className="flex w-full max-w-md flex-col items-center gap-1">

@@ -15,10 +15,14 @@ export function FeedbackButton({
   battleId,
   token,
   align = "right",
+  opensUpOnPhone = false,
 }: {
   battleId?: string;
   token?: string | null;
   align?: "left" | "right";
+  // For a button pinned to the bottom of a phone screen: the box opens
+  // upward below sm and downward from sm up.
+  opensUpOnPhone?: boolean;
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -75,9 +79,9 @@ export function FeedbackButton({
             e.preventDefault();
             void send();
           }}
-          className={`pixel-panel absolute z-50 mt-2 flex w-72 max-w-[calc(100vw-1rem)] flex-col gap-2 p-3 ${
+          className={`pixel-panel absolute z-50 flex w-72 max-w-[calc(100vw-1rem)] flex-col gap-2 p-3 ${
             align === "right" ? "right-0" : "left-0"
-          }`}
+          } ${opensUpOnPhone ? "bottom-full mb-2 sm:bottom-auto sm:top-full sm:mb-0 sm:mt-2" : "top-full mt-2"}`}
         >
           <label htmlFor="general-feedback" className="font-pixel text-[8px] leading-relaxed text-zinc-300">
             Anything on your mind? Bugs, ideas, what felt off.
@@ -127,8 +131,10 @@ export function FloatingFeedback() {
   const inBattle = /^\/battle\/[^/]+\/?$/.test(pathname);
   if (inBattle) return null;
   return (
-    <div className="fixed right-3 top-3 z-40">
-      <FeedbackButton />
+    // Bottom-right on a phone, where the top-right corner would sit on top
+    // of each page's centred title; top-right from sm up, where there is room.
+    <div className="fixed bottom-3 right-3 z-40 sm:bottom-auto sm:top-3">
+      <FeedbackButton opensUpOnPhone />
     </div>
   );
 }
