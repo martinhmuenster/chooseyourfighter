@@ -25,7 +25,7 @@ import {
   goofyMultiplier,
   overTimeAmount,
   resolveAttackDamage,
-  resolveMagnitude,
+  resolveHeal,
   type MagnitudeContext,
 } from "./battle-damage";
 import { composeMoveBeats, composeMoveNarrative, list, type NarrativeInput } from "./battle-narrative";
@@ -386,11 +386,11 @@ export async function resolveTurn(
       );
       const rawOpponentDamage = applyStatusModifiers(
         Math.round(
-          resolveAttackDamage(sideOutcome.opponent.damage, {
-            capability,
-            maxHp: active[opponent].maxHp,
-            damageDealt: 0,
-          }) * goofyBoost
+          resolveAttackDamage(
+            sideOutcome.opponent.damage,
+            { capability, maxHp: active[opponent].maxHp, damageDealt: 0 },
+            "opponent"
+          ) * goofyBoost
         ),
         mechanics[side].attackMultiplier,
         mechanics[opponent].defenseMultiplier
@@ -410,7 +410,7 @@ export async function resolveTurn(
       const fieldChange = resolveFieldChange(sideOutcome.environment, capability);
       const isBoon = (s: { valence: string }) => s.valence === "boon";
       const cures = sideOutcome.opponent.statusRemoved.length > 0 || sideOutcome.self.statusRemoved.length > 0;
-      const healAmount = resolveMagnitude(sideOutcome.self.heal, {
+      const healAmount = resolveHeal(sideOutcome.self.heal, {
         capability,
         maxHp: active[side].maxHp,
         damageDealt: rawOpponentDamage,
@@ -462,8 +462,8 @@ export async function resolveTurn(
       const opponentDamage = blockedBy ? 0 : Math.min(rolledDamage, hp[opponent]);
       hp[opponent] -= opponentDamage;
       const selfCtx: MagnitudeContext = { capability, maxHp: active[side].maxHp, damageDealt: opponentDamage };
-      const selfDamage = Math.min(resolveAttackDamage(sideOutcome.self.damage, selfCtx), hp[side]);
-      const selfHeal = Math.min(resolveMagnitude(sideOutcome.self.heal, selfCtx), active[side].maxHp - (hp[side] - selfDamage));
+      const selfDamage = Math.min(resolveAttackDamage(sideOutcome.self.damage, selfCtx, "self"), hp[side]);
+      const selfHeal = Math.min(resolveHeal(sideOutcome.self.heal, selfCtx), active[side].maxHp - (hp[side] - selfDamage));
       hp[side] = hp[side] - selfDamage + selfHeal;
 
       // Statuses land only on fighters still standing; a knocked-out fighter

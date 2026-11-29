@@ -70,13 +70,45 @@ export function resolveMagnitude(magnitude: Magnitude | null, ctx: MagnitudeCont
 // for longer battles, raise it for shorter ones.
 export const ATTACK_DAMAGE_SCALE = 0.4;
 
-// Only the capability basis needs that reconciliation. A maxHp-based hit is
-// already expressed relative to the target's own health, and a damageDealt
-// one is derived from an already-scaled number.
-export function resolveAttackDamage(magnitude: Magnitude | null, ctx: MagnitudeContext): number {
+// What a maxHp-based amount is worth from this fighter. A heal or a hit on
+// the opponent is an achievement, so capability gates it like everything else
+// a move achieves (2026-11-28; before, a maxHp amount ignored capability, so a
+// fighter with no command of "Supply run" still healed in full). It scales
+// linearly, like capability-based damage, around a reference capability
+// rather than the top of the scale: MAXHP_REFERENCE_CAPABILITY is the median
+// capability in production, so a typical fighter's heal or fixed-fraction hit
+// is unchanged, a signature one is up to ~1.4x, and a fighter with no route to
+// the move gets nothing (and so fizzles). Dividing by MAX_CAPABILITY instead
+// would have cut the average heal by about a quarter.
+export const MAXHP_REFERENCE_CAPABILITY = 89;
+
+function skillScaledMaxHp(percent: number, ctx: MagnitudeContext): number {
+  const factor = Math.max(0, ctx.capability) / MAXHP_REFERENCE_CAPABILITY;
+  return Math.max(0, Math.round((ctx.maxHp * percent * factor) / 100));
+}
+
+// Damage, aimed at the opponent or at the mover itself. A capability-based
+// hit is scaled down for pacing. A maxHp-based hit on the opponent scales by
+// skill (above); one on the mover itself is a cost, and capability never
+// changes what a move costs, so a self-destruct still takes the whole bar. A
+// damageDealt amount is derived from an already-scaled number.
+export function resolveAttackDamage(
+  magnitude: Magnitude | null,
+  ctx: MagnitudeContext,
+  target: "opponent" | "self"
+): number {
+  if (magnitude?.of === "maxHp" && target === "opponent") return skillScaledMaxHp(magnitude.percent, ctx);
   const raw = resolveMagnitude(magnitude, ctx);
   if (magnitude?.of !== "capability") return raw;
   return Math.round(raw * ATTACK_DAMAGE_SCALE);
+}
+
+// A heal is an achievement, so a maxHp heal scales by skill. A damageDealt
+// heal (drain) is already capability-scaled through the damage it is derived
+// from, so only maxHp is touched.
+export function resolveHeal(magnitude: Magnitude | null, ctx: MagnitudeContext): number {
+  if (magnitude?.of !== "maxHp") return resolveMagnitude(magnitude, ctx);
+  return skillScaledMaxHp(magnitude.percent, ctx);
 }
 
 // Goofy mode: a battle-wide toggle chosen at draft time that rewards absurd

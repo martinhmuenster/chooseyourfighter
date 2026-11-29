@@ -4,8 +4,10 @@ import {
   GOOFY_MAX_MULTIPLIER,
   GOOFY_MIN_MULTIPLIER,
   goofyMultiplier,
+  MAXHP_REFERENCE_CAPABILITY,
   MAX_GOOFINESS,
   resolveAttackDamage,
+  resolveHeal,
   resolveMagnitude,
 } from "./battle-damage";
 import { MAX_CAPABILITY, scaleStatusDuration } from "./battle-status";
@@ -41,18 +43,51 @@ describe("resolveMagnitude", () => {
 describe("resolveAttackDamage", () => {
   it("scales a capability-based hit down for battle pacing", () => {
     // 100% of capability 100 = 100 raw, scaled by ATTACK_DAMAGE_SCALE.
-    expect(resolveAttackDamage({ percent: 100, of: "capability" }, ctx)).toBe(
+    expect(resolveAttackDamage({ percent: 100, of: "capability" }, ctx, "opponent")).toBe(
       Math.round(100 * ATTACK_DAMAGE_SCALE)
     );
   });
 
-  it("leaves a maxHp-based hit alone — it is already relative to the target", () => {
-    // A self-destruct must still cost the caster its whole health bar.
-    expect(resolveAttackDamage({ percent: 100, of: "maxHp" }, ctx)).toBe(50);
+  it("leaves a maxHp-based cost alone — capability never changes what a move costs", () => {
+    // A self-destruct must still cost the caster its whole health bar, at any skill.
+    expect(resolveAttackDamage({ percent: 100, of: "maxHp" }, ctx, "self")).toBe(50);
+    expect(resolveAttackDamage({ percent: 100, of: "maxHp" }, { ...ctx, capability: 0 }, "self")).toBe(50);
+  });
+
+  it("scales a maxHp-based hit on the opponent by skill, around the reference capability", () => {
+    const hit = (capability: number) =>
+      resolveAttackDamage({ percent: 50, of: "maxHp" }, { capability, maxHp: 80, damageDealt: 0 }, "opponent");
+    expect(hit(MAXHP_REFERENCE_CAPABILITY)).toBe(40);
+    expect(hit(MAX_CAPABILITY)).toBe(Math.round((40 * MAX_CAPABILITY) / MAXHP_REFERENCE_CAPABILITY));
+    expect(hit(0)).toBe(0);
   });
 
   it("leaves a damageDealt-based amount alone — it derives from a scaled number", () => {
-    expect(resolveAttackDamage({ percent: 100, of: "damageDealt" }, ctx)).toBe(40);
+    expect(resolveAttackDamage({ percent: 100, of: "damageDealt" }, ctx, "self")).toBe(40);
+  });
+});
+
+describe("resolveHeal", () => {
+  const heal = (capability: number) =>
+    resolveHeal({ percent: 40, of: "maxHp" }, { capability, maxHp: 100, damageDealt: 0 });
+
+  it("heals the referee's percentage in full at the reference capability", () => {
+    expect(heal(MAXHP_REFERENCE_CAPABILITY)).toBe(40);
+  });
+
+  it("scales a maxHp heal linearly with capability, above the reference too", () => {
+    expect(heal(MAXHP_REFERENCE_CAPABILITY / 2)).toBe(20);
+    expect(heal(MAX_CAPABILITY)).toBe(Math.round((40 * MAX_CAPABILITY) / MAXHP_REFERENCE_CAPABILITY));
+    expect(heal(MAX_CAPABILITY)).toBeGreaterThan(40);
+  });
+
+  it("heals nothing for a fighter with no command of the move", () => {
+    expect(heal(0)).toBe(0);
+    expect(heal(1)).toBe(0);
+  });
+
+  it("leaves a drain heal alone — it already scales through the damage dealt", () => {
+    expect(resolveHeal({ percent: 50, of: "damageDealt" }, { capability: 0, maxHp: 100, damageDealt: 30 })).toBe(15);
   });
 });
 

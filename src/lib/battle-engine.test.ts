@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Fighter } from "@prisma/client";
 import { prisma } from "./db";
 import {
@@ -12,7 +12,7 @@ import {
   submitTurnAction,
   type BattleStateView,
 } from "./battle-engine";
-import { applyDamageVariance, computeTurnOrder, resolveAttackDamage } from "./battle-damage";
+import { applyDamageVariance, computeTurnOrder, MAXHP_REFERENCE_CAPABILITY, resolveAttackDamage } from "./battle-damage";
 import { MAX_CAPABILITY } from "./battle-status";
 import type { StatusEffectSpec } from "./status-effects";
 import { TEAM_SIZE } from "./constants";
@@ -122,6 +122,24 @@ async function aiBattle(teamA: Fighter[], teamB: Fighter[], goofyMode = false) {
 
 const allEvents = (state: BattleStateView) => state.batches.flatMap((b) => b.events);
 
+// Pin every move's capability to the reference value unless a test says
+// otherwise (mockMoveStats). The mock provider hashes the fighter and move
+// names into a capability, and fighter names carry a per-run id, so it is
+// effectively random; since 2026-11-28 a maxHp hit on the opponent scales by
+// capability / MAXHP_REFERENCE_CAPABILITY, so an unpinned "1% of max HP" jab
+// or LETHAL blow would sometimes round to nothing. At the reference value
+// those hits are exactly the fixed amounts the tests were written against.
+beforeEach(() => {
+  vi.spyOn(MockLLM.prototype, "judgeMoveCapability").mockResolvedValue({
+    ok: true,
+    data: { capability: MAXHP_REFERENCE_CAPABILITY },
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 afterAll(async () => {
   await prisma.battleLogEntry.deleteMany({ where: { actorBattleFighter: { fighter: { id: { in: createdFighterIds } } } } });
   await prisma.battleFeedback.deleteMany({ where: { battle: { fighters: { some: { fighterId: { in: createdFighterIds } } } } } });
@@ -214,8 +232,8 @@ describe("battle-engine", () => {
     );
 
     const cap = { capability: 50, maxHp: 100, damageDealt: 0 };
-    const rawA = resolveAttackDamage({ percent: 20, of: "capability" }, cap);
-    const rawB = resolveAttackDamage({ percent: 50, of: "capability" }, cap);
+    const rawA = resolveAttackDamage({ percent: 20, of: "capability" }, cap, "opponent");
+    const rawB = resolveAttackDamage({ percent: 50, of: "capability" }, cap, "opponent");
     const expectedA = applyDamageVariance(rawA, 0, cyclingRng([0.9999, 0.25, 0.9999])).damage;
     const expectedB = applyDamageVariance(rawB, 0, cyclingRng([0.9999, 0.25, 0.9999])).damage;
     expect(state.sideB.fighters[0].currentHp).toBe(100 - expectedA);
@@ -462,6 +480,56 @@ describe("battle-engine", () => {
     spy.mockRestore();
   });
 
+  it("scales a maxHp heal by capability, and fizzles one the fighter has no command of", async () => {
+    const teamA = await makeTeam("healcap-a", 100, 60);
+    const teamB = await makeTeam("healcap-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    await prisma.battleFighter.updateMany({ where: { battleId: battle.id, side: "A", slot: 0 }, data: { currentHp: 50 } });
+    const spy = mockReferee({
+      sideA: {
+        opponent: { damage: null, statusAdded: [], statusRemoved: [] },
+        self: { damage: null, heal: { percent: 35, of: "maxHp" }, statusAdded: [], statusRemoved: [] },
+      },
+      sideB: null,
+    });
+
+    // Capability 0: the heal rounds to nothing, so the move fizzles.
+    const noRoute = mockMoveStats(0);
+    const fizzled = await submitTurnAction(battle.id, { type: "move", text: "supply drop" });
+    expect(allEvents(fizzled).filter((e) => e.side === "A").map((e) => e.kind)).toContain("fizzled");
+    expect(fizzled.sideA.fighters[0].currentHp).toBe(50);
+    noRoute.mockRestore();
+
+    // At the reference capability the referee's 35% lands in full.
+    const typical = mockMoveStats(MAXHP_REFERENCE_CAPABILITY);
+    const healed = await submitTurnAction(battle.id, { type: "move", text: "supply crate" });
+    expect(healed.sideA.fighters[0].currentHp).toBe(85);
+    typical.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("scales a maxHp hit on the opponent by capability, and fizzles one the fighter has no command of", async () => {
+    const teamA = await makeTeam("hpcut-a", 100, 60);
+    const teamB = await makeTeam("hpcut-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+    const spy = mockReferee({ sideA: attack(40, "maxHp"), sideB: null });
+
+    const noRoute = mockMoveStats(0);
+    const fizzled = await submitTurnAction(battle.id, { type: "move", text: "halving curse" });
+    expect(allEvents(fizzled).filter((e) => e.side === "A").map((e) => e.kind)).toContain("fizzled");
+    expect(fizzled.sideB.fighters[0].currentHp).toBe(100);
+    noRoute.mockRestore();
+
+    const typical = mockMoveStats(MAXHP_REFERENCE_CAPABILITY);
+    const landed = await submitTurnAction(battle.id, { type: "move", text: "quartering curse" });
+    // 40% of 100 at the reference capability, then the usual variance roll.
+    const dealt = 100 - landed.sideB.fighters[0].currentHp;
+    expect(dealt).toBeGreaterThanOrEqual(Math.round(40 * 0.6));
+    expect(dealt).toBeLessThanOrEqual(Math.round(40 * 1.05));
+    typical.mockRestore();
+    spy.mockRestore();
+  });
+
   it("does not fizzle a move the referee gave nothing to achieve: a pure cost still costs", async () => {
     const teamA = await makeTeam("nofizzle-a", 100, 60);
     const teamB = await makeTeam("nofizzle-b", 100, 40);
@@ -678,7 +746,7 @@ describe("status lifecycle", () => {
     });
 
     const state = await submitTurnAction(battle.id, { type: "move", text: "leech seed" }, cyclingRng([0.9999, 0.25, 0.9999]));
-    const raw = resolveAttackDamage({ percent: 100, of: "capability" }, { capability: 50, maxHp: 100, damageDealt: 0 });
+    const raw = resolveAttackDamage({ percent: 100, of: "capability" }, { capability: 50, maxHp: 100, damageDealt: 0 }, "opponent");
     const dealt = applyDamageVariance(raw, 0, cyclingRng([0.9999, 0.25, 0.9999])).damage;
 
     expect(state.sideB.fighters[0].currentHp).toBe(100 - dealt);
