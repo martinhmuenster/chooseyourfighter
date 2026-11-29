@@ -6,6 +6,7 @@ import { ActionPanel } from "./ActionPanel";
 import { BattleField } from "./BattleField";
 import { BattleLog } from "./BattleLog";
 import { DevPanel } from "./DevPanel";
+import { BattleDeadEnd } from "./BattleDeadEnd";
 import { FeedbackButton } from "./FeedbackButton";
 import { Lobby } from "./Lobby";
 import { TeamDots } from "./TeamDots";
@@ -22,13 +23,10 @@ export function BattleView({ battleId }: { battleId: string }) {
     );
   }
   if (!state) {
-    return (
-      <main className="flex-1 flex flex-col items-center justify-center gap-4 text-red-400">
-        <p>{error ?? "Battle not found"}</p>
-        <Link href="/" className="font-pixel text-[10px] text-zinc-300 underline">
-          Back to the draft
-        </Link>
-      </main>
+    return battle.notFound ? (
+      <BattleDeadEnd title="This battle link has expired." detail="The battle it pointed to no longer exists." />
+    ) : (
+      <BattleDeadEnd title="Couldn't load this battle." detail={error ?? undefined} />
     );
   }
 

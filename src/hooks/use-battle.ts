@@ -40,6 +40,9 @@ export function useBattle(battleId: string) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The battle does not exist (a stale link, or a database that was reseeded),
+  // as opposed to a load that merely failed.
+  const [notFound, setNotFound] = useState(false);
   // The beats of the batch currently being played back, revealed one at a time.
   const [playback, setPlayback] = useState<TurnEvent[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -160,6 +163,7 @@ export function useBattle(battleId: string) {
     if (!alive.current) return;
     if (!result.ok) {
       setError(result.error);
+      setNotFound(result.status === 404);
     } else {
       // History is not replayed on arrival: start from where the battle is.
       cursor.current = result.body.latestBatchId;
@@ -306,6 +310,7 @@ export function useBattle(battleId: string) {
     latestBeat: latestBeat ?? null,
     beatSerial,
     error,
+    notFound,
     mySide,
     theirSide,
     isSpectator,
