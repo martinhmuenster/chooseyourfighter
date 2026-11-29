@@ -6,6 +6,7 @@ import { ActionPanel } from "./ActionPanel";
 import { BattleField } from "./BattleField";
 import { BattleLog } from "./BattleLog";
 import { DevPanel } from "./DevPanel";
+import { FeedbackButton } from "./FeedbackButton";
 import { Lobby } from "./Lobby";
 import { TeamDots } from "./TeamDots";
 
@@ -51,6 +52,7 @@ export function BattleView({ battleId }: { battleId: string }) {
           {state.mode === "pvp" && <span>{isPlayer ? "vs a friend" : "spectating"}</span>}
           <span>{state.arena}</span>
           {state.status === "in_progress" && <span>turn {state.turnNumber + 1}</span>}
+          <FeedbackButton battleId={state.id} token={token} />
         </div>
       </header>
 

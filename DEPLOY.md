@@ -61,6 +61,14 @@ The two model-backed routes (`/api/battles/[id]/actions` and
 `/api/fighters`) declare `maxDuration = 60`, the Hobby-plan ceiling; a turn
 normally resolves in 2-6s.
 
+### Migrations to apply
+
+`20261128225840_general_feedback` (the general feedback table) is new:
+
+```sh
+MIGRATION=20261128225840_general_feedback TURSO_DB=chooseyourfighter npm run db:migrate:turso
+```
+
 ## 5. Play
 
 Open the deployed URL, draft, and either battle the AI or toggle "Challenge

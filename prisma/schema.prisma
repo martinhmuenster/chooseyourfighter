@@ -296,3 +296,22 @@ model BattleEventBatch {
 
   @@index([battleId, id])
 }
+
+// Feedback about anything, not pinned to a beat: the game, a page, an idea.
+// Deliberately not a relation to Battle — reseeding wipes battles, and a
+// general comment is worth keeping after its battle is gone. When it was
+// sent from a battle page, the battle, side, and turn are copied in so it can
+// still be read against `npm run feedback`'s per-turn context.
+model GeneralFeedback {
+  id         Int      @id @default(autoincrement())
+  comment    String
+  // The path it was sent from ("/", "/battle/abc").
+  page       String
+  battleId   String?
+  // "A", "B", or null. From the token, never the body.
+  side       String?
+  turnNumber Int?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+}

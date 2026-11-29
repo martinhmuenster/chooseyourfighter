@@ -16,6 +16,7 @@ import { MAX_CAPABILITY } from "./battle-status";
 import type { StatusEffectSpec } from "./status-effects";
 import { TEAM_SIZE } from "./constants";
 import { addFeedback, listFeedbackWithContext } from "./battle-feedback";
+import { addGeneralFeedback } from "./general-feedback";
 import { MockLLM } from "./llm/mock";
 import type { LlmResult, TurnActionOutcome, TurnResolutionResult } from "./llm/types";
 
@@ -130,6 +131,7 @@ afterAll(async () => {
   await prisma.fighterMove.deleteMany({ where: { fighterId: { in: createdFighterIds } } });
   await prisma.fighter.deleteMany({ where: { id: { in: createdFighterIds } } });
   await prisma.status.deleteMany({ where: { name: { contains: String(RUN_ID) } } });
+  await prisma.generalFeedback.deleteMany({ where: { comment: { contains: String(RUN_ID) } } });
 });
 
 describe("computeTurnOrder", () => {
@@ -1472,5 +1474,32 @@ describe("turn events", () => {
 
     spy.mockRestore();
     capSpy.mockRestore();
+  });
+});
+
+describe("general feedback", () => {
+  it("records where it was sent from, and the battle's turn when it came from one", async () => {
+    const teamA = await makeTeam("gfb-a", 100, 60);
+    const teamB = await makeTeam("gfb-b", 100, 40);
+    const battle = await aiBattle(teamA, teamB);
+
+    const tag = `gfb-${RUN_ID}`;
+    expect(await addGeneralFeedback({ comment: `  ${tag} love it  `, page: "/", battleId: null, side: null })).toEqual({ ok: true });
+    expect(
+      await addGeneralFeedback({ comment: `${tag} too slow`, page: `/battle/${battle.id}`, battleId: battle.id, side: "A" })
+    ).toEqual({ ok: true });
+    // A battle id that names nothing is dropped, and its side with it.
+    await addGeneralFeedback({ comment: `${tag} ghost`, page: "/battle/nope", battleId: "nope", side: "B" });
+    expect(await addGeneralFeedback({ comment: "   ", page: "/", battleId: null, side: null })).toEqual({
+      ok: false,
+      reason: "empty_comment",
+    });
+
+    const rows = await prisma.generalFeedback.findMany({ where: { comment: { contains: tag } }, orderBy: { id: "asc" } });
+    expect(rows.map((r) => [r.comment, r.battleId, r.side, r.turnNumber])).toEqual([
+      [`${tag} love it`, null, null, null],
+      [`${tag} too slow`, battle.id, "A", 0],
+      [`${tag} ghost`, null, null, null],
+    ]);
   });
 });
